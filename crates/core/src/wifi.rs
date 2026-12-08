@@ -2,7 +2,9 @@
 //!
 //! Capture runs `netsh wlan export profile key=clear`, which drops one XML file
 //! per saved network (including its plaintext key). Restore feeds each file back
-//! through `netsh wlan add profile`.
+//! through `netsh wlan add profile`, preferring machine-wide `user=all` and
+//! falling back to per-user `user=current` when running without Administrator
+//! privileges on a policy-restricted system.
 //!
 //! `netsh` output is localised, so nothing here matches on English prose: the
 //! profile name and file are read out of the quoted segments that `netsh` emits
@@ -12,8 +14,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-
+use crate::error::{Error, Result, ResultExt as _};
 use crate::process::CommandRunner;
 
 /// The executable we drive.
@@ -36,6 +37,11 @@ pub struct Profile {
 /// Returns the profiles `netsh` reported writing — empty when the machine has
 /// no saved networks. Callers should treat an `Err` as "skip Wi-Fi" rather than
 /// aborting a capture: a desktop with no wireless adapter fails here.
+///
+/// # Errors
+///
+/// Returns an error if `folder` cannot be created or if `netsh` fails to launch
+/// or exits with a non-zero status.
 pub fn export_all(runner: &dyn CommandRunner, folder: &Path) -> Result<Vec<Profile>> {
     run_export_all(runner, folder).context("failed to export Wi-Fi profiles")
 }
@@ -63,7 +69,17 @@ fn run_export_all(runner: &dyn CommandRunner, folder: &Path) -> Result<Vec<Profi
     Ok(parse_export_output(&output.stdout, folder))
 }
 
-/// Runs `netsh wlan add profile filename=<path> user=all`.
+/// Imports a Wi-Fi profile XML via `netsh wlan add profile`.
+///
+/// Attempts `user=all` first so the network is available across the machine. If
+/// `netsh` rejects `user=all` (for instance, when running non-elevated under a
+/// policy that restricts all-user WLAN profiles), retries once with
+/// `user=current` before reporting failure.
+///
+/// # Errors
+///
+/// Returns [`Error::MissingFile`] if `path` does not exist, or an error if both
+/// `user=all` and `user=current` profile imports fail.
 pub fn import_profile(runner: &dyn CommandRunner, path: &Path) -> Result<()> {
     run_import_profile(runner, path)
         .with_context(|| format!("failed to import Wi-Fi profile `{}`", path.display()))
@@ -71,25 +87,40 @@ pub fn import_profile(runner: &dyn CommandRunner, path: &Path) -> Result<()> {
 
 fn run_import_profile(runner: &dyn CommandRunner, path: &Path) -> Result<()> {
     if !path.is_file() {
-        bail!("no Wi-Fi profile to import at `{}`", path.display());
+        return Err(Error::MissingFile {
+            message: "no Wi-Fi profile to import at".to_string(),
+            path: path.to_path_buf(),
+        });
     }
 
-    let mut filename_arg = OsString::from("filename=");
-    filename_arg.push(path);
+    let add_with_scope = |scope: &str| {
+        let mut filename_arg = OsString::from("filename=");
+        filename_arg.push(path);
 
-    runner
-        .run(
+        runner.run(
             PROGRAM,
             &[
                 OsString::from("wlan"),
                 OsString::from("add"),
                 OsString::from("profile"),
                 filename_arg,
-                OsString::from("user=all"),
+                OsString::from(scope),
             ],
-        )?
-        .ensure_success()?;
+        )
+    };
 
+    let all_users = add_with_scope("user=all")?;
+    if all_users.success() {
+        return Ok(());
+    }
+
+    // Fallback for non-elevated sessions where all-user WLAN profiles are blocked.
+    let current_user = add_with_scope("user=current")?;
+    if current_user.success() {
+        return Ok(());
+    }
+
+    all_users.ensure_success()?;
     Ok(())
 }
 
@@ -100,6 +131,7 @@ fn run_import_profile(runner: &dyn CommandRunner, path: &Path) -> Result<()> {
 /// Only the two quoted segments are used, so the parse holds on non-English
 /// Windows. The reported file name is re-anchored to `folder` because `netsh`
 /// echoes it relative to the working directory.
+#[must_use]
 pub fn parse_export_output(stdout: &str, folder: &Path) -> Vec<Profile> {
     stdout
         .lines()
@@ -120,11 +152,15 @@ pub fn parse_export_output(stdout: &str, folder: &Path) -> Vec<Profile> {
         .collect()
 }
 
-/// Lists the profile XML files in a directory, newest capture order aside.
+/// Lists the profile XML files in a directory in deterministic path order.
 ///
 /// Used by `restore --dry-run` to report which networks would be imported.
 /// Files that do not parse fall back to their file stem rather than being
 /// dropped, so nothing silently disappears from the plan.
+///
+/// # Errors
+///
+/// Returns an I/O error if `dir` exists as a directory that cannot be read.
 pub fn profiles_in(dir: &Path) -> Result<Vec<Profile>> {
     if !dir.is_dir() {
         return Ok(Vec::new());
@@ -167,6 +203,16 @@ pub fn profiles_in(dir: &Path) -> Result<Vec<Profile>> {
 /// The profile name is the first `<name>` element, before the `<SSIDConfig>`
 /// block repeats it. A deliberately minimal scan — SPEC.md §3 pulls in no XML
 /// parser, and the input is a file `netsh` wrote moments earlier.
+///
+/// # Examples
+///
+/// ```
+/// use lemmigrate_core::wifi::profile_name;
+///
+/// let xml = "<WLANProfile><name>Kantor &amp; Lab</name></WLANProfile>";
+/// assert_eq!(profile_name(xml).as_deref(), Some("Kantor & Lab"));
+/// ```
+#[must_use]
 pub fn profile_name(xml: &str) -> Option<String> {
     const OPEN: &str = "<name>";
     const CLOSE: &str = "</name>";
@@ -200,16 +246,15 @@ fn unescape_xml(value: &str) -> String {
         out.push_str(&rest[..index]);
         rest = &rest[index..];
 
-        match ENTITIES.iter().find(|(entity, _)| rest.starts_with(entity)) {
-            Some((entity, replacement)) => {
-                out.push(*replacement);
-                rest = &rest[entity.len()..];
-            }
+        if let Some((entity, replacement)) =
+            ENTITIES.iter().find(|(entity, _)| rest.starts_with(entity))
+        {
+            out.push(*replacement);
+            rest = &rest[entity.len()..];
+        } else {
             // Not an entity we know: keep the bare `&` and move past it.
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
+            out.push('&');
+            rest = &rest[1..];
         }
     }
 
@@ -223,9 +268,9 @@ mod tests {
 
     use crate::process::testing::FakeRunner;
 
-    /// Renders the whole `anyhow` context chain, the way the CLI reports it.
-    fn chain(error: anyhow::Error) -> String {
-        format!("{error:#}")
+    /// Renders the whole context chain, the way the CLI reports it.
+    fn chain(error: &Error) -> String {
+        error.display_chain()
     }
 
     /// Shape of a real `netsh wlan export profile key=clear` run.
@@ -286,7 +331,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = FakeRunner::new().ok("\r\nThere are no wireless profiles configured.\r\n");
 
-        assert!(export_all(&runner, dir.path()).unwrap().is_empty());
+        assert_eq!(export_all(&runner, dir.path()).unwrap(), [] as [Profile; 0]);
     }
 
     #[test]
@@ -294,7 +339,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = FakeRunner::new().fail(1, "There is no wireless interface on the system.");
 
-        let error = chain(export_all(&runner, dir.path()).unwrap_err());
+        let error = chain(&export_all(&runner, dir.path()).unwrap_err());
 
         assert!(
             error.contains("failed to export Wi-Fi profiles"),
@@ -325,12 +370,39 @@ mod tests {
     }
 
     #[test]
+    fn import_falls_back_to_current_user_when_all_users_is_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Wi-Fi-HomeNetwork.xml");
+        fs::write(&path, profile_xml("HomeNetwork")).unwrap();
+
+        // `user=all` fails (e.g. non-admin under restricted policy), `user=current` succeeds.
+        let runner = FakeRunner::new().fail(1, "Access is denied.").ok("");
+        import_profile(&runner, &path).unwrap();
+
+        assert_eq!(
+            runner.command_lines(),
+            vec![
+                format!(
+                    "netsh wlan add profile filename={} user=all",
+                    path.display()
+                ),
+                format!(
+                    "netsh wlan add profile filename={} user=current",
+                    path.display()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn import_refuses_a_missing_file_without_running_netsh() {
         let dir = tempfile::tempdir().unwrap();
         let runner = FakeRunner::new();
 
-        let error = chain(import_profile(&runner, &dir.path().join("absent.xml")).unwrap_err());
+        let err = import_profile(&runner, &dir.path().join("absent.xml")).unwrap_err();
+        assert!(matches!(err.root(), Error::MissingFile { .. }));
 
+        let error = chain(&err);
         assert!(
             error.contains("no Wi-Fi profile to import"),
             "unexpected: {error}"
@@ -342,13 +414,15 @@ mod tests {
     }
 
     #[test]
-    fn import_surfaces_a_netsh_failure() {
+    fn import_surfaces_a_netsh_failure_when_both_scopes_fail() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("broken.xml");
         fs::write(&path, "not a profile").unwrap();
 
-        let runner = FakeRunner::new().fail(1, "The profile is not valid.");
-        let error = chain(import_profile(&runner, &path).unwrap_err());
+        let runner = FakeRunner::new()
+            .fail(1, "The profile is not valid.")
+            .fail(1, "The profile is not valid.");
+        let error = chain(&import_profile(&runner, &path).unwrap_err());
 
         // Which profile failed matters as much as why, when restoring many.
         assert!(error.contains("broken.xml"), "unexpected error: {error}");
@@ -469,6 +543,9 @@ mod tests {
     fn listing_a_missing_directory_yields_nothing() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert!(profiles_in(&dir.path().join("absent")).unwrap().is_empty());
+        assert_eq!(
+            profiles_in(&dir.path().join("absent")).unwrap(),
+            [] as [Profile; 0]
+        );
     }
 }

@@ -1,30 +1,37 @@
 //! Core engine for Lemmigrate — the declarative Windows migration tool.
 //!
-//! Phase 1 scope (see SPEC.md §7):
+//! All migration logic lives in this crate so that both `lemmigrate-cli` and
+//! future graphical frontends drive the exact same capture, verification, and
+//! restore code paths.
 //!
-//! | Module      | Task | Status |
-//! |-------------|------|--------|
-//! | [`hasher`]  | 2    | done   |
-//! | [`manifest`]| 2    | done   |
-//! | [`process`] | 3    | done   |
-//! | [`winget`]  | 3    | done   |
-//! | [`wifi`]    | 3    | done   |
-//! | [`packager`]| 4    | done   |
-//! | [`scanner`] | 5    | done   |
-//! | [`capture`] | 5    | done   |
-//! | [`restore`] | 5    | done   |
-//! | [`wallpaper`] | §4 | done |
+//! ## Core Invariants
 //!
-//! Two rules hold throughout:
+//! - **External tools are never invoked directly.** Everything goes through
+//!   [`process::CommandRunner`], keeping command construction and output
+//!   parsing unit-testable without mutating a live Windows host.
+//! - **User files are never staged during capture.** They are hashed in place
+//!   by [`scanner`] and streamed directly into the `.lmg` archive by
+//!   [`packager::pack_entries`], avoiding a 2× free-disk-space requirement.
 //!
-//! - External tools are never invoked directly. They go through
-//!   [`process::CommandRunner`], which keeps command lines and output parsing
-//!   testable off a real Windows host.
-//! - The user's files are never copied into a staging directory. They are
-//!   hashed in place by [`scanner`] and streamed into the archive by
-//!   [`packager::pack_entries`], so a migration does not need twice the disk.
+//! # Examples
+//!
+//! Selecting which optional categories to include alongside user folders:
+//!
+//! ```
+//! use lemmigrate_core::Selection;
+//!
+//! let selection = Selection {
+//!     wifi: false,
+//!     ..Selection::all()
+//! };
+//! assert!(selection.apps);
+//! assert!(!selection.wifi);
+//! assert!(selection.wallpaper);
+//! ```
 
 pub mod capture;
+pub mod elevation;
+pub mod error;
 pub mod hasher;
 pub mod manifest;
 pub mod packager;
@@ -36,8 +43,12 @@ pub mod wallpaper;
 pub mod wifi;
 pub mod winget;
 
-pub use capture::{CaptureOptions, CaptureReport, StepStatus};
+pub use capture::{CaptureOptions, CaptureReport, Selection, StepStatus};
+pub use error::{Error, Result};
 pub use manifest::{FileEntry, Manifest, SCHEMA_VERSION, VerificationIssue};
-pub use packager::{PackSummary, pack, unpack};
+pub use packager::{
+    ArchiveSummary, FolderSummary, PackSummary, inspect, pack, read_manifest, unpack,
+};
 pub use process::{CommandOutput, CommandRunner, SystemRunner};
-pub use restore::{RestoreOptions, RestorePlan, RestoreReport};
+pub use restore::{OverwritePolicy, RestoreOptions, RestorePlan, RestoreReport};
+pub use scanner::DEFAULT_USER_DIRS;

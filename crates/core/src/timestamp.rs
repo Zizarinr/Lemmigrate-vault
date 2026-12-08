@@ -10,16 +10,28 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const SECONDS_PER_DAY: i64 = 86_400;
 
 /// Current UTC time as an RFC 3339 string, e.g. `2026-12-08T10:00:00Z`.
+#[must_use]
 pub fn now_rfc3339() -> String {
     format_rfc3339(SystemTime::now())
 }
 
 /// Formats any [`SystemTime`] as an RFC 3339 string in UTC, second precision.
+#[must_use]
 pub fn format_rfc3339(time: SystemTime) -> String {
     format_unix_seconds(unix_seconds(time))
 }
 
 /// Formats a Unix timestamp (seconds since the epoch, may be negative) as RFC 3339.
+///
+/// # Examples
+///
+/// ```
+/// use lemmigrate_core::timestamp::format_unix_seconds;
+///
+/// assert_eq!(format_unix_seconds(0), "1970-01-01T00:00:00Z");
+/// assert_eq!(format_unix_seconds(1_796_724_000), "2026-12-08T10:00:00Z");
+/// ```
+#[must_use]
 pub fn format_unix_seconds(seconds: i64) -> String {
     let days = seconds.div_euclid(SECONDS_PER_DAY);
     let time_of_day = seconds.rem_euclid(SECONDS_PER_DAY);
@@ -36,9 +48,11 @@ pub fn format_unix_seconds(seconds: i64) -> String {
 
 fn unix_seconds(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => elapsed.as_secs() as i64,
+        Ok(elapsed) => i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
         // Clock is set before 1970; still produce a sane timestamp.
-        Err(error) => -(error.duration().as_secs() as i64),
+        Err(error) => {
+            i64::try_from(error.duration().as_secs()).map_or(i64::MIN, i64::saturating_neg)
+        }
     }
 }
 

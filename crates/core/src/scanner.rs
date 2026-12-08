@@ -6,15 +6,15 @@
 //!
 //! Unreadable files are reported, never fatal. On a live Windows desktop
 //! something is always locked — Outlook's `.ost`, a running VM disk, a
-//! half-synced OneDrive placeholder — and losing the whole capture to one of
+//! half-synced `OneDrive` placeholder — and losing the whole capture to one of
 //! them would make the tool useless.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
+use crate::error::{Error, Result};
 use crate::hasher;
 use crate::manifest::{self, Manifest};
 use crate::packager::ArchiveEntry;
@@ -22,38 +22,61 @@ use crate::packager::ArchiveEntry;
 /// Top-level directory inside the archive that holds user files (SPEC.md §4).
 pub const FILES_PREFIX: &str = "files";
 
+/// Standard Windows user profile folders captured by default when the user does
+/// not supply an explicit `--dirs` list — mirroring the user-account folder set
+/// migrated by macOS Migration Assistant.
+pub const DEFAULT_USER_DIRS: [&str; 6] = [
+    "Documents",
+    "Desktop",
+    "Pictures",
+    "Music",
+    "Videos",
+    "Downloads",
+];
+
 /// A file that will go into the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScannedFile {
     /// Where it goes inside the archive, e.g. `files/Documents/notes.txt`.
     pub archive_path: String,
-    /// Where it is now.
+    /// Where it lives on the source machine right now.
     pub source: PathBuf,
+    /// Lowercase hex SHA-256 digest of the file.
     pub sha256: String,
+    /// Uncompressed size in bytes.
     pub bytes: u64,
 }
 
 /// A file that could not be read, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedFile {
+    /// Source path on disk that could not be migrated.
     pub source: PathBuf,
+    /// Human-readable reason (e.g. `"Access is denied."`).
     pub reason: String,
 }
 
 /// The result of scanning one or more directories.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scan {
+    /// Readable regular files hashed in place.
     pub files: Vec<ScannedFile>,
+    /// Unreadable files, directories, or symbolic links skipped during traversal.
     pub skipped: Vec<SkippedFile>,
 }
 
 impl Scan {
-    /// Total size of the readable files found.
+    /// Total size of the readable files found, in bytes.
+    #[must_use]
     pub fn total_bytes(&self) -> u64 {
         self.files.iter().map(|file| file.bytes).sum()
     }
 
     /// Records every scanned file in `manifest`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any recorded archive path or digest is invalid.
     pub fn record_in(&self, manifest: &mut Manifest) -> Result<()> {
         for file in &self.files {
             manifest.push_entry(&file.archive_path, &file.sha256)?;
@@ -62,6 +85,7 @@ impl Scan {
     }
 
     /// The archive entries for [`crate::packager::pack_entries`].
+    #[must_use]
     pub fn archive_entries(&self) -> Vec<ArchiveEntry> {
         self.files
             .iter()
@@ -69,7 +93,7 @@ impl Scan {
             .collect()
     }
 
-    fn merge(&mut self, other: Scan) {
+    fn merge(&mut self, other: Self) {
         self.files.extend(other.files);
         self.skipped.extend(other.skipped);
     }
@@ -77,8 +101,14 @@ impl Scan {
 
 /// Scans several directories into one [`Scan`].
 ///
-/// Each directory keeps its own name inside the archive, so
+/// Each directory keeps its own leaf name inside the archive, so
 /// `C:\Users\me\Documents` becomes `files/Documents/...`.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsafeArchivePath`] if a directory has no leaf name (such
+/// as a drive root `D:\`), or [`Error::NotADirectory`] if any listed path is not
+/// a directory.
 pub fn scan_all(directories: &[PathBuf]) -> Result<Scan> {
     let mut combined = Scan::default();
 
@@ -86,7 +116,9 @@ pub fn scan_all(directories: &[PathBuf]) -> Result<Scan> {
         let name = directory
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .ok_or_else(|| anyhow::anyhow!("cannot derive a name for `{}`", directory.display()))?;
+            .ok_or_else(|| Error::UnsafeArchivePath {
+                detail: format!("cannot derive a folder name for `{}`", directory.display()),
+            })?;
 
         combined.merge(scan(directory, &format!("{FILES_PREFIX}/{name}"))?);
     }
@@ -98,9 +130,16 @@ pub fn scan_all(directories: &[PathBuf]) -> Result<Scan> {
 ///
 /// A missing `source` is an error — it almost always means a mistyped
 /// `--dirs` — but an unreadable file *inside* it is only recorded as skipped.
+///
+/// # Errors
+///
+/// Returns [`Error::NotADirectory`] if `source` does not exist or is not a
+/// directory, or [`Error::UnsafeArchivePath`] if `archive_prefix` is unsafe.
 pub fn scan(source: &Path, archive_prefix: &str) -> Result<Scan> {
     if !source.is_dir() {
-        bail!("`{}` is not a directory", source.display());
+        return Err(Error::NotADirectory {
+            path: source.to_path_buf(),
+        });
     }
 
     let mut scan = Scan::default();
@@ -133,7 +172,9 @@ pub fn scan(source: &Path, archive_prefix: &str) -> Result<Scan> {
         let relative = entry
             .path()
             .strip_prefix(source)
-            .context("walked outside the scanned directory")?;
+            .map_err(|_| Error::UnsafeArchivePath {
+                detail: "walked outside the scanned directory".to_string(),
+            })?;
         let archive_path =
             manifest::normalize_archive_path(&Path::new(archive_prefix).join(relative))?;
 
@@ -158,7 +199,7 @@ pub fn scan(source: &Path, archive_prefix: &str) -> Result<Scan> {
             Err(error) => scan.skipped.push(SkippedFile {
                 source: entry.path().to_path_buf(),
                 // The root cause ("Access is denied") is what the user needs.
-                reason: root_cause(&error),
+                reason: error.root_cause_message(),
             }),
         }
     }
@@ -169,15 +210,7 @@ pub fn scan(source: &Path, archive_prefix: &str) -> Result<Scan> {
 fn unreadable_reason(error: &walkdir::Error) -> String {
     error
         .io_error()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| error.to_string())
-}
-
-fn root_cause(error: &anyhow::Error) -> String {
-    error.chain().last().map_or_else(
-        || error.to_string(),
-        |cause: &(dyn std::error::Error + 'static)| cause.to_string(),
-    )
+        .map_or_else(|| error.to_string(), ToString::to_string)
 }
 
 #[cfg(test)]
@@ -208,7 +241,7 @@ mod tests {
         let scan = scan(&source, "files/Documents").unwrap();
 
         assert_eq!(scan.files.len(), 2);
-        assert!(scan.skipped.is_empty());
+        assert_eq!(scan.skipped, [] as [SkippedFile; 0]);
 
         // Sources still point at the originals — nothing was duplicated.
         assert!(
@@ -260,11 +293,13 @@ mod tests {
     fn rejects_a_missing_directory() {
         let dir = tempfile::tempdir().unwrap();
 
-        let error = scan(&dir.path().join("Absent"), "files/Absent")
-            .unwrap_err()
-            .to_string();
+        let err = scan(&dir.path().join("Absent"), "files/Absent").unwrap_err();
 
-        assert!(error.contains("is not a directory"), "unexpected: {error}");
+        assert!(matches!(err, Error::NotADirectory { .. }));
+        assert!(
+            err.to_string().contains("is not a directory"),
+            "unexpected: {err}"
+        );
     }
 
     #[test]
@@ -326,7 +361,7 @@ mod tests {
 
         let scan = scan(&dir.path().join("Empty"), "files/Empty").unwrap();
 
-        assert!(scan.files.is_empty());
+        assert_eq!(scan.files, [] as [ScannedFile; 0]);
         assert_eq!(scan.total_bytes(), 0);
     }
 
@@ -338,10 +373,6 @@ mod tests {
         let scan = scan(&dir.path().join("Documents"), "files/Documents").unwrap();
 
         assert_eq!(scan.files.len(), 2);
-        assert!(
-            scan.skipped.is_empty(),
-            "unexpected skips: {:?}",
-            scan.skipped
-        );
+        assert_eq!(scan.skipped, [] as [SkippedFile; 0]);
     }
 }

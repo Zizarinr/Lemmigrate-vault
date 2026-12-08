@@ -1,51 +1,55 @@
-//! Command line surface and the conversion into core options.
+//! Command line surface and conversion into [`lemmigrate_core`] options.
 //!
-//! All path resolution happens here so `lemmigrate_core` stays free of
-//! assumptions about the user's environment.
+//! All host environment resolution (`%USERPROFILE%`, default profile folders)
+//! happens here so `lemmigrate_core` stays free of implicit environment lookups.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 
-use lemmigrate_core::capture::CaptureOptions;
+use lemmigrate_core::DEFAULT_USER_DIRS;
+use lemmigrate_core::capture::{CaptureOptions, Selection};
 use lemmigrate_core::packager::ARCHIVE_EXTENSION;
-use lemmigrate_core::restore::RestoreOptions;
+use lemmigrate_core::restore::{OverwritePolicy, RestoreOptions};
 
+/// Top-level `lemmigrate` CLI parser.
 #[derive(Debug, Parser)]
 #[command(
     name = "lemmigrate",
     version,
-    about = "Capture a Windows machine into one archive, and restore it onto another."
+    about = "Capture a Windows machine into one archive, inspect it, and restore it onto another."
 )]
 pub struct Cli {
+    /// Subcommand to execute.
     #[command(subcommand)]
     pub command: Command,
 }
 
+/// Supported CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Capture this machine's apps, Wi-Fi profiles and folders into a `.lmg`.
+    /// Capture this machine's apps, Wi-Fi profiles, wallpaper and folders into a `.lmg`.
     Capture(Capture),
+    /// Preview the contents of a `.lmg` archive instantly without extracting files.
+    Inspect(Inspect),
     /// Restore a `.lmg` onto this machine.
     Restore(Restore),
 }
 
+/// Arguments for `lemmigrate capture`.
 #[derive(Debug, Args)]
 pub struct Capture {
     /// Where to write the archive, e.g. `D:\backup.lmg`.
     #[arg(long, value_name = "PATH")]
     pub out: PathBuf,
 
-    /// Comma-separated folders to include. Relative names are taken from your
-    /// user profile, so `Documents` means `%USERPROFILE%\Documents`.
-    #[arg(
-        long,
-        value_name = "DIRS",
-        value_delimiter = ',',
-        default_value = "Documents,Desktop"
-    )]
-    pub dirs: Vec<String>,
+    /// Comma-separated folders to include. Relative names resolve against
+    /// `%USERPROFILE%`. When omitted, existing standard profile folders
+    /// (`Documents,Desktop,Pictures,Music,Videos,Downloads`) are captured.
+    #[arg(long, value_name = "DIRS", value_delimiter = ',')]
+    pub dirs: Option<Vec<String>>,
 
     /// Skip the installed app list.
     #[arg(long)]
@@ -61,34 +65,72 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// Resolves CLI flags against `%USERPROFILE%` into [`CaptureOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `%USERPROFILE%` is required and unset, if an
+    /// explicitly passed folder does not exist, or if no folders resolve.
     pub fn into_options(self) -> Result<CaptureOptions> {
         let home = user_profile()?;
+        self.into_options_with_home(&home)
+    }
 
-        let mut directories = Vec::new();
-        for name in &self.dirs {
-            directories.push(resolve_directory(&home, name)?);
-        }
-        if directories.is_empty() {
-            bail!("--dirs needs at least one folder");
-        }
+    /// Resolves CLI flags against an explicit profile root (used by tests and [`Self::into_options`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an explicitly requested folder is missing, or if
+    /// none of the default profile folders exist under `home`.
+    pub fn into_options_with_home(self, home: &Path) -> Result<CaptureOptions> {
+        let directories = resolve_capture_directories(home, self.dirs.as_deref())?;
 
         Ok(CaptureOptions {
             archive_path: with_archive_extension(self.out),
             directories,
-            include_apps: !self.no_apps,
-            include_wifi: !self.no_wifi,
-            include_wallpaper: !self.no_wallpaper,
+            selection: Selection {
+                apps: !self.no_apps,
+                wifi: !self.no_wifi,
+                wallpaper: !self.no_wallpaper,
+            },
         })
     }
 }
 
+/// Arguments for `lemmigrate inspect`.
 #[derive(Debug, Args)]
+pub struct Inspect {
+    /// The `.lmg` archive to inspect.
+    #[arg(long = "in", value_name = "PATH")]
+    pub input: PathBuf,
+}
+
+impl Inspect {
+    /// Validates and returns the archive path to inspect.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `self.input` does not exist as a file.
+    pub fn validated_path(&self) -> Result<&Path> {
+        if !self.input.is_file() {
+            bail!("no archive at `{}`", self.input.display());
+        }
+        Ok(&self.input)
+    }
+}
+
+/// Arguments for `lemmigrate restore`.
+#[derive(Debug, Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap CLI parser struct maps 1:1 to user-facing boolean switches before converting to RestoreOptions"
+)]
 pub struct Restore {
     /// The archive to restore.
     #[arg(long = "in", value_name = "PATH")]
     pub input: PathBuf,
 
-    /// Print the plan and exit without changing anything.
+    /// Print the verified plan and exit without changing anything.
     #[arg(long)]
     pub dry_run: bool,
 
@@ -99,6 +141,10 @@ pub struct Restore {
     /// Replace files that already exist. Off by default.
     #[arg(long)]
     pub overwrite: bool,
+
+    /// Request Administrator privileges once via UAC before restoring apps and Wi-Fi.
+    #[arg(long)]
+    pub elevate: bool,
 
     /// Do not run `winget import`.
     #[arg(long)]
@@ -114,6 +160,12 @@ pub struct Restore {
 }
 
 impl Restore {
+    /// Converts CLI flags into [`RestoreOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the archive file does not exist or `%USERPROFILE%`
+    /// cannot be resolved when `--to` is omitted.
     pub fn into_options(self) -> Result<RestoreOptions> {
         if !self.input.is_file() {
             bail!("no archive at `{}`", self.input.display());
@@ -124,15 +176,37 @@ impl Restore {
             None => user_profile()?,
         };
 
+        let overwrite = if self.overwrite {
+            OverwritePolicy::Overwrite
+        } else {
+            OverwritePolicy::SkipExisting
+        };
+
         Ok(RestoreOptions {
             archive_path: self.input,
             destination,
-            overwrite: self.overwrite,
-            include_apps: !self.no_apps,
-            include_wifi: !self.no_wifi,
-            include_wallpaper: !self.no_wallpaper,
+            overwrite,
+            selection: Selection {
+                apps: !self.no_apps,
+                wifi: !self.no_wifi,
+                wallpaper: !self.no_wallpaper,
+            },
         })
     }
+}
+
+/// Filters `argv` (including `argv[0]`) down to the arguments to pass to an
+/// elevated child invocation, stripping `--elevate` so the child runs directly.
+#[must_use]
+pub fn forwarded_elevated_args<I>(raw_args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    raw_args
+        .into_iter()
+        .skip(1)
+        .filter(|arg| arg != "--elevate")
+        .collect()
 }
 
 /// `%USERPROFILE%`, the anchor for relative folder names.
@@ -142,7 +216,47 @@ fn user_profile() -> Result<PathBuf> {
         .context("USERPROFILE is not set, so folder names cannot be resolved; pass absolute paths")
 }
 
-/// Resolves a `--dirs` entry, erroring with the full path that was tried.
+/// Resolves either an explicit `--dirs` list (strict: every folder must exist)
+/// or the standard Migration Assistant profile folder set (lenient: includes
+/// every standard folder present under `home`).
+///
+/// # Errors
+///
+/// Returns an error if an explicit folder entry is empty or missing, or if no
+/// standard profile folders exist when `explicit_dirs` is `None`.
+pub fn resolve_capture_directories(
+    home: &Path,
+    explicit_dirs: Option<&[String]>,
+) -> Result<Vec<PathBuf>> {
+    if let Some(names) = explicit_dirs {
+        let mut directories = Vec::with_capacity(names.len());
+        for name in names {
+            directories.push(resolve_directory(home, name)?);
+        }
+        if directories.is_empty() {
+            bail!("--dirs needs at least one folder");
+        }
+        return Ok(directories);
+    }
+
+    let directories: Vec<PathBuf> = DEFAULT_USER_DIRS
+        .iter()
+        .map(|name| home.join(name))
+        .filter(|path| path.is_dir())
+        .collect();
+
+    if directories.is_empty() {
+        bail!(
+            "none of the standard user folders ({}) exist under `{}`; pass --dirs explicitly",
+            DEFAULT_USER_DIRS.join(", "),
+            home.display()
+        );
+    }
+
+    Ok(directories)
+}
+
+/// Resolves one explicit `--dirs` entry, erroring with the full path that was tried.
 fn resolve_directory(home: &Path, name: &str) -> Result<PathBuf> {
     let name = name.trim();
     if name.is_empty() {
@@ -163,7 +277,8 @@ fn resolve_directory(home: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// Adds the `.lmg` extension when the user did not give one.
-fn with_archive_extension(path: PathBuf) -> PathBuf {
+#[must_use]
+pub fn with_archive_extension(path: PathBuf) -> PathBuf {
     if path.extension().is_some() {
         path
     } else {
@@ -199,29 +314,71 @@ mod tests {
             panic!("expected the capture subcommand");
         };
         assert_eq!(capture.out, PathBuf::from("D:\\backup.lmg"));
-        assert_eq!(capture.dirs, vec!["Documents", "Desktop"]);
+        assert_eq!(
+            capture.dirs,
+            Some(vec!["Documents".to_string(), "Desktop".to_string()])
+        );
         assert!(!capture.no_apps);
         assert!(!capture.no_wifi);
     }
 
     #[test]
-    fn capture_defaults_to_documents_and_desktop() {
-        let cli = Cli::try_parse_from(["lemmigrate", "capture", "--out", "backup.lmg"]).unwrap();
+    fn capture_without_dirs_discovers_existing_standard_profile_folders() {
+        let home = tempfile::tempdir().unwrap();
+        for name in ["Documents", "Desktop", "Pictures", "Downloads"] {
+            std::fs::create_dir(home.path().join(name)).unwrap();
+        }
+        // `Music` and `Videos` are intentionally absent and must be auto-skipped.
 
+        let cli = Cli::try_parse_from(["lemmigrate", "capture", "--out", "backup.lmg"]).unwrap();
         let Command::Capture(capture) = cli.command else {
             panic!("expected the capture subcommand");
         };
-        assert_eq!(capture.dirs, vec!["Documents", "Desktop"]);
+
+        let options = capture.into_options_with_home(home.path()).unwrap();
+        assert_eq!(
+            options.directories,
+            vec![
+                home.path().join("Documents"),
+                home.path().join("Desktop"),
+                home.path().join("Pictures"),
+                home.path().join("Downloads"),
+            ]
+        );
     }
 
     #[test]
-    fn parses_the_documented_restore_invocation() {
+    fn capture_without_dirs_errors_when_profile_has_no_standard_folders() {
+        let home = tempfile::tempdir().unwrap();
+
+        let err = resolve_capture_directories(home.path(), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("none of the standard user folders"),
+            "unexpected: {err}"
+        );
+    }
+
+    #[test]
+    fn parses_the_inspect_invocation() {
+        let cli = Cli::try_parse_from(["lemmigrate", "inspect", "--in", "D:\\backup.lmg"]).unwrap();
+
+        let Command::Inspect(inspect) = cli.command else {
+            panic!("expected the inspect subcommand");
+        };
+        assert_eq!(inspect.input, PathBuf::from("D:\\backup.lmg"));
+    }
+
+    #[test]
+    fn parses_the_documented_restore_invocation_and_elevate_flag() {
         let cli = Cli::try_parse_from([
             "lemmigrate",
             "restore",
             "--in",
             "D:\\backup.lmg",
             "--dry-run",
+            "--elevate",
         ])
         .unwrap();
 
@@ -230,14 +387,38 @@ mod tests {
         };
         assert_eq!(restore.input, PathBuf::from("D:\\backup.lmg"));
         assert!(restore.dry_run);
+        assert!(restore.elevate);
         assert!(!restore.overwrite);
         assert_eq!(restore.to, None);
+    }
+
+    #[test]
+    fn forwarded_elevated_args_strips_program_name_and_elevate_flag() {
+        let forwarded = forwarded_elevated_args([
+            OsString::from("lemmigrate.exe"),
+            OsString::from("restore"),
+            OsString::from("--in"),
+            OsString::from("D:\\backup.lmg"),
+            OsString::from("--elevate"),
+            OsString::from("--overwrite"),
+        ]);
+
+        assert_eq!(
+            forwarded,
+            vec![
+                OsString::from("restore"),
+                OsString::from("--in"),
+                OsString::from("D:\\backup.lmg"),
+                OsString::from("--overwrite"),
+            ]
+        );
     }
 
     #[test]
     fn rejects_an_unknown_subcommand_and_missing_required_flags() {
         assert!(Cli::try_parse_from(["lemmigrate", "migrate"]).is_err());
         assert!(Cli::try_parse_from(["lemmigrate", "capture"]).is_err());
+        assert!(Cli::try_parse_from(["lemmigrate", "inspect"]).is_err());
         assert!(Cli::try_parse_from(["lemmigrate", "restore"]).is_err());
     }
 

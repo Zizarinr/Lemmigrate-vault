@@ -15,8 +15,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-
+use crate::error::{Error, Result, ResultExt as _};
 use crate::manifest;
 use crate::process::CommandRunner;
 
@@ -39,6 +38,10 @@ const KNOWN_EXTENSIONS: [&str; 3] = ["jpg", "png", "bmp"];
 ///
 /// Returns `Ok(None)` when no wallpaper is set — a legitimate state, e.g. a
 /// solid-colour desktop — as opposed to an error reading the registry.
+///
+/// # Errors
+///
+/// Returns an error if `reg query` cannot be launched or exits non-zero.
 pub fn current_path(runner: &dyn CommandRunner) -> Result<Option<PathBuf>> {
     let output = runner
         .run(
@@ -60,6 +63,11 @@ pub fn current_path(runner: &dyn CommandRunner) -> Result<Option<PathBuf>> {
 /// Copies the current wallpaper into `staging`, returning its archive path.
 ///
 /// `Ok(None)` means there was nothing to capture.
+///
+/// # Errors
+///
+/// Returns an error if reading the registry fails, if the wallpaper path
+/// recorded in the registry no longer exists, or if copying into `staging` fails.
 pub fn export(runner: &dyn CommandRunner, staging: &Path) -> Result<Option<String>> {
     run_export(runner, staging).context("failed to capture the desktop wallpaper")
 }
@@ -71,7 +79,10 @@ fn run_export(runner: &dyn CommandRunner, staging: &Path) -> Result<Option<Strin
 
     if !source.is_file() {
         // The registry can name a wallpaper that has since been deleted.
-        bail!("the wallpaper `{}` no longer exists", source.display());
+        return Err(Error::MissingFile {
+            message: "the wallpaper no longer exists at".to_string(),
+            path: source,
+        });
     }
 
     let archive_path = format!(
@@ -92,6 +103,7 @@ fn run_export(runner: &dyn CommandRunner, staging: &Path) -> Result<Option<Strin
 }
 
 /// Finds the wallpaper inside an extracted archive, whatever its extension.
+#[must_use]
 pub fn find_in(staging: &Path) -> Option<PathBuf> {
     let settings = staging.join(SETTINGS_DIR);
 
@@ -106,6 +118,11 @@ pub fn find_in(staging: &Path) -> Option<PathBuf> {
 /// `destination` must be somewhere permanent: Windows reads the file from that
 /// path on every sign-in, so pointing the registry at a temp directory would
 /// leave the user with a blank desktop later.
+///
+/// # Errors
+///
+/// Returns [`Error::MissingFile`] if `source` is missing, or an error if copying
+/// the image or updating `HKCU\Control Panel\Desktop\WallPaper` fails.
 pub fn import(runner: &dyn CommandRunner, source: &Path, destination: &Path) -> Result<()> {
     run_import(runner, source, destination).with_context(|| {
         format!(
@@ -117,7 +134,10 @@ pub fn import(runner: &dyn CommandRunner, source: &Path, destination: &Path) -> 
 
 fn run_import(runner: &dyn CommandRunner, source: &Path, destination: &Path) -> Result<()> {
     if !source.is_file() {
-        bail!("no wallpaper to restore at `{}`", source.display());
+        return Err(Error::MissingFile {
+            message: "no wallpaper to restore at".to_string(),
+            path: source.to_path_buf(),
+        });
     }
 
     if let Some(parent) = destination.parent() {
@@ -166,6 +186,7 @@ fn run_import(runner: &dyn CommandRunner, source: &Path, destination: &Path) -> 
 ///
 /// Returns `None` for an unset (empty) wallpaper. Only the value name and the
 /// `REG_SZ` type marker are matched, neither of which `reg` localises.
+#[must_use]
 pub fn parse_registry_value(stdout: &str) -> Option<PathBuf> {
     for line in stdout.lines() {
         // Skip the blank lines and the key header `reg` prints around the value.
@@ -226,11 +247,11 @@ fn read_header(path: &Path) -> Result<Vec<u8>> {
 
 fn sniff_extension(header: &[u8]) -> &'static str {
     match header {
-        [0xFF, 0xD8, 0xFF, ..] => "jpg",
         [0x89, b'P', b'N', b'G', ..] => "png",
         [b'B', b'M', ..] => "bmp",
-        // Windows writes `TranscodedWallpaper` as a JPEG; assuming so beats
-        // dropping the wallpaper entirely.
+        // Matches JPEG (`[0xFF, 0xD8, 0xFF, ..]`) as well as unknown headers:
+        // Windows writes `TranscodedWallpaper` as a JPEG, so defaulting to
+        // `jpg` beats dropping the wallpaper entirely.
         _ => "jpg",
     }
 }
@@ -249,8 +270,8 @@ mod tests {
     const PNG: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     const BMP: &[u8] = &[0x42, 0x4D, 0x36, 0x00, 0x00, 0x00, 0x00, 0x00];
 
-    fn chain(error: anyhow::Error) -> String {
-        format!("{error:#}")
+    fn chain(error: &Error) -> String {
+        error.display_chain()
     }
 
     #[test]
@@ -279,7 +300,7 @@ mod tests {
     fn surfaces_a_registry_read_failure() {
         let runner = FakeRunner::new().fail(1, "ERROR: The system was unable to find the key.");
 
-        let error = chain(current_path(&runner).unwrap_err());
+        let error = chain(&current_path(&runner).unwrap_err());
 
         assert!(error.contains("unable to find"), "unexpected: {error}");
     }
@@ -366,8 +387,10 @@ mod tests {
             dir.path().join("hilang.jpg").display()
         ));
 
-        let error = chain(export(&runner, staging.path()).unwrap_err());
+        let err = export(&runner, staging.path()).unwrap_err();
+        assert!(matches!(err.root(), Error::MissingFile { .. }));
 
+        let error = chain(&err);
         assert!(error.contains("no longer exists"), "unexpected: {error}");
     }
 
@@ -425,15 +448,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = FakeRunner::new();
 
-        let error = chain(
-            import(
-                &runner,
-                &dir.path().join("absent.jpg"),
-                &dir.path().join("out.jpg"),
-            )
-            .unwrap_err(),
-        );
+        let err = import(
+            &runner,
+            &dir.path().join("absent.jpg"),
+            &dir.path().join("out.jpg"),
+        )
+        .unwrap_err();
+        assert!(matches!(err.root(), Error::MissingFile { .. }));
 
+        let error = chain(&err);
         assert!(
             error.contains("no wallpaper to restore"),
             "unexpected: {error}"
@@ -448,7 +471,7 @@ mod tests {
         fs::write(&source, JPEG).unwrap();
 
         let runner = FakeRunner::new().fail(1, "ERROR: Access is denied.");
-        let error = chain(import(&runner, &source, &dir.path().join("out.jpg")).unwrap_err());
+        let error = chain(&import(&runner, &source, &dir.path().join("out.jpg")).unwrap_err());
 
         assert!(error.contains("Access is denied"), "unexpected: {error}");
     }

@@ -1,78 +1,74 @@
-# Lemmigrate — Phase 1 Technical Specification (CLI PoC)
+# Lemmigrate — Phase 1 Technical Specification (CLI & Core Engine)
 
-> Updated 2026-12-08 to describe the system as built. Phase 1 is code complete;
-> see [TASK.md](TASK.md) for progress, the decisions behind this design, and the
-> bugs found on the way.
+> Updated 2026-12-08 to reflect the completed Phase 1 implementation, Migration
+> Assistant UX alignment, typed library error model, and Windows Sandbox harness.
+> See [TASK.md](TASK.md) for the full decision and verification log.
 
 ## 1. Objective
-Build a lightweight, declarative Windows migration CLI tool in Rust
-(`lemmigrate`) that captures installed apps, user folders, and basic OS settings
-into a single `.lmg` (`.tar.zst`) archive, and restores them safely with dry-run
-support.
+Build a lightweight, declarative Windows migration tool in Rust (`lemmigrate`)
+modelled on macOS Migration Assistant: capture installed apps, standard user
+profile folders, Wi-Fi networks, and desktop wallpaper into a single `.lmg`
+(`.tar.zst`) archive, inspect it instantaneously, and restore it safely with
+verified dry-run and single-prompt UAC elevation support.
 
 ## 2. Workspace Structure
 ```
-lemmigrate/
-├── Cargo.toml              # Workspace root (edition 2024)
-└── crates/
-    ├── core/               # Core engine — all logic lives here
-    │   ├── manifest.rs     # manifest.json schema, verification, path safety
-    │   ├── hasher.rs       # Streaming SHA-256
-    │   ├── timestamp.rs    # RFC 3339 UTC, no date-time dependency
-    │   ├── process.rs      # CommandRunner indirection over Command
-    │   ├── winget.rs       # winget export/import + winget.json parsing
-    │   ├── wifi.rs         # netsh wlan export/import + profile XML parsing
-    │   ├── wallpaper.rs    # Registry read/write + image format sniffing
-    │   ├── packager.rs     # .lmg pack/unpack
-    │   ├── scanner.rs      # Hashes user folders in place
-    │   ├── capture.rs      # Capture orchestration
-    │   └── restore.rs      # Restore plan / apply
-    └── cli/                # CLI binary (`lemmigrate.exe`)
-        ├── main.rs         # Command dispatch
-        ├── args.rs         # clap surface + path resolution
-        └── report.rs       # Human-readable output
+.
+├── Cargo.toml              # Workspace root (edition 2024) + strict [workspace.lints]
+├── clippy.toml             # Denies unwrap/expect in production, allows in tests
+├── crates/
+│   ├── core/               # Core library (`lemmigrate_core`) — zero `anyhow`
+│   │   ├── error.rs        # Typed `Error` enum + `std::error::Error` chain
+│   │   ├── manifest.rs     # manifest.json schema, verification, path safety
+│   │   ├── hasher.rs       # Streaming 64 KiB SHA-256
+│   │   ├── timestamp.rs    # RFC 3339 UTC, Howard Hinnant `civil_from_days`
+│   │   ├── process.rs      # `CommandRunner` trait, `SystemRunner`, `FakeRunner`
+│   │   ├── elevation.rs    # Admin token detection (`net session`) & UAC relaunch
+│   │   ├── winget.rs       # `winget export`/`import` + JSON parsing
+│   │   ├── wifi.rs         # `netsh wlan` export/import (`user=all` -> `user=current`)
+│   │   ├── wallpaper.rs    # Registry read/write + magic-byte format sniffing
+│   │   ├── packager.rs     # `.lmg` pack/unpack + O(1) header `inspect`
+│   │   ├── scanner.rs      # In-place folder hashing + `DEFAULT_USER_DIRS`
+│   │   ├── capture.rs      # Capture orchestration + `Selection`
+│   │   └── restore.rs      # Restore prepare/apply + `OverwritePolicy`
+│   └── cli/                # CLI library + binary (`lemmigrate.exe`)
+│       ├── src/lib.rs      # Command execution & UAC elevation flow
+│       ├── src/main.rs     # Thin binary entry point
+│       ├── src/args.rs     # `clap` surface + profile folder discovery
+│       ├── src/report.rs   # Formatted reports (`capture`, `inspect`, `restore`)
+│       └── tests/          # End-to-end CLI integration tests
+└── sandbox/                # Automated Windows Sandbox (.wsb) & VM test harness
 ```
 
-The workspace root is the project directory itself rather than a nested
-`lemmigrate/` folder, to avoid a redundant level of nesting.
-
-## 3. Core Dependencies
-- `clap` (derive) — CLI argument parsing
-- `serde`, `serde_json` — Manifest & config serialization
-- `tar`, `zstd` — Streaming archive & fast compression (zstd level 3)
-- `sha2` — SHA-256 checksum verification
-- `walkdir` — Directory traversal
-- `anyhow` — Error handling
-- `tempfile` — Staging for generated artifacts, and restore extraction, with
-  RAII cleanup
-
-No date-time crate: `created_at` is produced by `timestamp.rs`, which converts
-the Unix epoch itself (~50 lines, Howard Hinnant's `civil_from_days`).
-
-No registry or Win32 crate: `wallpaper.rs` drives `reg` and `rundll32` through
-`CommandRunner`, like every other external tool.
+## 3. Core Dependencies & Workspace Lints
+- **Library (`lemmigrate-core`)**: `serde`, `serde_json`, `tar`, `zstd` (level 3),
+  `sha2`, `walkdir`, `tempfile`. **No `anyhow`** — library errors use a concrete
+  `lemmigrate_core::Error` enum so structured frontends (Phase 2 Tauri GUI) can
+  match failure modes without string parsing.
+- **Binary (`lemmigrate-cli`)**: `clap` (derive), `anyhow`, `lemmigrate-core`.
+- **No date-time or Win32 FFI crates**: `timestamp.rs` formats Unix epoch
+  timestamps directly; OS tools (`winget`, `netsh`, `reg`, `rundll32`, `net`,
+  `powershell.exe`) are driven exclusively via `CommandRunner`.
+- **Workspace Lints**: `unsafe_code = "forbid"`, `missing_docs = "deny"`,
+  `clippy::all = "deny"`, `clippy::pedantic = "deny"`, `clippy::perf = "deny"`,
+  `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` (with test
+  exemptions in `clippy.toml`).
 
 ## 4. Archive Format (`.lmg` / `.tar.zst`)
 ```
 backup.lmg
-├── manifest.json        # Metadata, OS version, item list, SHA-256 hashes
+├── manifest.json        # Entry #0: metadata, OS version, file list, SHA-256 hashes
 ├── apps/
-│   └── winget.json      # Output of `winget export`
-├── settings/
-│   ├── wallpaper.<ext>  # Current desktop wallpaper (jpg | png | bmp)
-│   └── wifi/            # Output of `netsh wlan export profile key=clear`
-└── files/               # Selected user folders (e.g., Documents, Desktop)
+│   └── winget.json      # Entry #1 (when present): output of `winget export`
+├── files/               # Selected user folders (Documents, Desktop, Pictures, ...)
+└── settings/
+    ├── wallpaper.<ext>  # Current desktop wallpaper (jpg | png | bmp)
+    └── wifi/*.xml       # Output of `netsh wlan export profile key=clear`
 ```
 
-`manifest.json` is always the **first** entry, so an archive can be described
-after reading a few kilobytes rather than decompressing all of it.
-
-Archive paths are always `/`-separated, which keeps `.lmg` readable by standard
-tooling — Windows' bundled `bsdtar` opens one directly.
-
-The wallpaper extension is taken from the source file, or sniffed from its magic
-bytes when there is none: Windows stores the live wallpaper as
-`%APPDATA%\...\Themes\TranscodedWallpaper`, with no extension.
+Because entries are sorted alphabetically immediately after `manifest.json`,
+`apps/winget.json` precedes `files/`. `packager::inspect` reads both metadata
+files in milliseconds and stops before the `files/` payload begins.
 
 ## 5. Manifest Schema (`manifest.json`)
 ```json
@@ -88,103 +84,43 @@ bytes when there is none: Windows stores the live wallpaper as
 }
 ```
 
-- `created_at` — RFC 3339, UTC, second precision.
-- `source_os` — a label for humans, derived from `cmd /c ver`. Restore never
-  branches on it.
-- `apps_included` / `wifi_included` — whether the archive carries those
-  sections, cross-checked against what actually landed on disk rather than
-  against what the external tool claimed.
-- `files` — every file in the archive, including the generated artifacts under
-  `apps/` and `settings/`, so the whole archive can be verified and not just the
-  user's documents. The manifest does not contain its own hash.
-- There is deliberately **no** `wallpaper_included` flag. The wallpaper is
-  detected by looking for `settings/wallpaper.{jpg,png,bmp}`, which keeps this
-  schema unchanged and cannot drift from the archive's real contents.
+## 6. CLI Interface
 
-While the schema is pre-1.0, every minor version bump is treated as breaking.
+### `lemmigrate capture --out <path.lmg> [--dirs <DIRS>]`
+- `--out <PATH>`: Destination archive (`.lmg` appended when no extension given).
+- `--dirs <DIRS>`: Optional comma-separated folder list (relative to
+  `%USERPROFILE%` or absolute). When omitted, Lemmigrate discovers all existing
+  standard profile folders: `Documents`, `Desktop`, `Pictures`, `Music`,
+  `Videos`, `Downloads`.
+- `--no-apps`, `--no-wifi`, `--no-wallpaper`: Opt out of optional categories.
 
-## 6. CLI Interface (MVP)
+### `lemmigrate inspect --in <path.lmg>`
+- Streams only the leading archive metadata headers and prints source OS,
+  timestamp, schema, package count/preview, Wi-Fi profile count, wallpaper entry,
+  and per-folder file counts without extracting payload files.
 
-### `lemmigrate capture --out <path.lmg> [--dirs <Documents,Desktop>]`
-```
---out <PATH>       Where to write the archive
---dirs <DIRS>      Comma-separated folders; relative names resolve against
-                   %USERPROFILE%. Default: Documents,Desktop
---no-apps          Skip the installed app list
---no-wifi          Skip Wi-Fi profiles
---no-wallpaper     Skip the desktop wallpaper
-```
+### `lemmigrate restore --in <path.lmg> [FLAGS]`
+- `--in <PATH>`: Archive to restore.
+- `--dry-run`: Extract to temp dir, verify all SHA-256 digests, print plan, and exit.
+- `--to <DIR>`: Destination root (defaults to `%USERPROFILE%`).
+- `--overwrite`: Replace existing files (off by default).
+- `--elevate`: If not already elevated, request Administrator privileges once up
+  front via Windows UAC (`Start-Process -Verb RunAs -Wait`) before restoring.
+- `--no-apps`, `--no-wifi`, `--no-wallpaper`: Skip optional categories on restore.
 
-1. Run `winget export -o apps/winget.json --accept-source-agreements`
-2. Export Wi-Fi profiles via `netsh wlan export profile key=clear folder=...`
-3. Copy the wallpaper named by `HKCU\Control Panel\Desktop\WallPaper`
-4. Hash the selected user folders **in place** (SHA-256), without copying them
-5. Generate `manifest.json` and stream everything into the `.lmg`
+## 7. Invariants
 
-### `lemmigrate restore --in <path.lmg> [--dry-run]`
-```
---in <PATH>        The archive to restore
---dry-run          Print the plan and exit, changing nothing
---to <DIR>         Destination root. Default: %USERPROFILE%
---overwrite        Replace files that already exist. Off by default
---no-apps          Do not run `winget import`
---no-wifi          Do not import Wi-Fi profiles
---no-wallpaper     Do not change the desktop wallpaper
-```
-
-1. Extract the archive to a temp dir and verify every `manifest.json` SHA-256
-2. If `--dry-run`, print the planned actions (files, apps, Wi-Fi, wallpaper) and
-   exit
-3. Restore files (skipping existing by default), import Wi-Fi profiles, install
-   the wallpaper, and run `winget import`
-
-## 7. Phase 1 Execution Tasks
-1. ~~Initialize Cargo workspace (`core` and `cli` crates).~~ **done**
-2. ~~Implement `manifest` & `hasher` modules in `core`.~~ **done**
-3. ~~Implement `winget` and `wifi` command wrappers (`std::process::Command`).~~ **done**
-4. ~~Implement `packager` (`tar` + `zstd` pack/unpack).~~ **done**
-5. ~~Wire up `capture` and `restore --dry-run` commands in `cli`.~~ **done**
-6. ~~Wallpaper capture and restore (required by §4, previously unlisted here).~~ **done**
-
-**Remaining for the v0.1 exit criterion:** a clean restore in Windows Sandbox or
-a VM. It installs software and rewrites network configuration, so it cannot be
-verified from a development loop.
-
-## 8. Invariants
-
-These hold across the implementation and should survive refactoring.
-
-1. **User files are never staged.** `scanner` hashes them where they are and
-   `packager::pack_entries` streams them from their original locations. Staging
-   a copy would make a migration need twice the free disk space.
-2. **`manifest.json` is the first archive entry**, enforced by the packager
-   regardless of the order a caller supplies entries in.
-3. **`--dry-run` is not a separate code path.** `restore::prepare` extracts and
-   verifies; `apply` executes. A dry run is `prepare` without `apply`, so the
-   reviewed plan is the plan that runs.
-4. **No optional step may sink a migration.** A missing `winget`, an absent
-   wireless adapter, no wallpaper, or a file locked by a running program each
-   become a reported skip, and the manifest records what is genuinely present.
-   On restore, one bad Wi-Fi profile does not stop the others.
-5. **Existing files are never overwritten without `--overwrite`.** A migration
-   must not clobber work already done on the new machine.
-6. **A failed checksum blocks the restore entirely**, rather than restoring the
-   files that happen to be intact.
-7. **Archive paths can never escape the destination.** Every path is validated
-   by `manifest::normalize_archive_path`, which rejects `..`, absolute paths and
-   drive prefixes. An archive that attempts a traversal is rejected whole.
-8. **External tools are never invoked directly.** Everything goes through
-   `process::CommandRunner`, so command construction and output parsing are
-   testable without a Windows host.
-9. **No parsing depends on localised prose.** Wi-Fi profiles are read from the
-   quoted segments `netsh` emits in every language; the wallpaper is matched on
-   the `WallPaper` value name and the `REG_SZ` type marker, neither of which
-   `reg` localises. *Not yet verified on a non-English Windows install.*
-
-## 9. Security notes
-
-- `netsh wlan export profile key=clear` writes Wi-Fi passwords **in plaintext**.
-  A `.lmg` is therefore as sensitive as a password file. This is unavoidable if
-  networks are to be restored without retyping them; `--no-wifi` opts out.
-- The archive is not encrypted or signed in Phase 1. Integrity is covered by
-  SHA-256 against tampering-by-accident, not against a motivated attacker.
+1. **User files are never staged during capture.** `scanner` hashes in place and
+   `packager::pack_entries` streams from source paths.
+2. **`manifest.json` is always the first archive entry.**
+3. **`--dry-run` shares the exact preparation pipeline (`restore::prepare`).**
+4. **No optional step may sink a migration.** Missing tools, locked files, or
+   absent hardware degrade to `StepStatus::Skipped` with a clear reason. On
+   restore, `wifi::import_profile` tries `user=all` and automatically falls back
+   to `user=current` when non-elevated.
+5. **Existing files are never overwritten without `OverwritePolicy::Overwrite`.**
+6. **Any failed SHA-256 checksum blocks `PreparedRestore::apply` completely.**
+7. **Archive paths cannot escape the destination** (`normalize_archive_path`).
+8. **External tools are never invoked directly** (`process::CommandRunner`).
+9. **No parsing depends on localised prose** (`net session` exit status for
+   elevation, quoted segments for `netsh`, `WallPaper`/`REG_SZ` tokens for `reg`).

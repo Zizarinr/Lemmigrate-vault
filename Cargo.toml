@@ -20,3 +20,23 @@ tar = "0.4"
 tempfile = "3"
 walkdir = "2"
 zstd = "0.13"
+
+[workspace.lints.rust]
+future_incompatible = { level = "warn", priority = -1 }
+nonstandard_style = { level = "deny", priority = -1 }
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+unescaped_backticks = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+redundant_clone = "deny"
+needless_collect = "deny"
+unwrap_used = "deny"
+expect_used = "deny"

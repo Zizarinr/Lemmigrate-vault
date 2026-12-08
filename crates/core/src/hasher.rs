@@ -8,8 +8,9 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
+
+use crate::error::{Result, ResultExt as _};
 
 /// Size of the streaming read buffer (64 KiB).
 const CHUNK_SIZE: usize = 64 * 1024;
@@ -17,14 +18,30 @@ const CHUNK_SIZE: usize = 64 * 1024;
 /// Length of a hex-encoded SHA-256 digest.
 pub const DIGEST_HEX_LEN: usize = 64;
 
-/// Hashes an in-memory buffer. Returns a lowercase hex digest.
+/// Hashes an in-memory buffer and returns a lowercase hex SHA-256 digest.
+///
+/// # Examples
+///
+/// ```
+/// use lemmigrate_core::hasher::hash_bytes;
+///
+/// assert_eq!(
+///     hash_bytes(b"abc"),
+///     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+/// );
+/// ```
+#[must_use]
 pub fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     to_hex(&hasher.finalize())
 }
 
-/// Hashes everything the reader yields until EOF.
+/// Hashes everything `reader` yields until EOF.
+///
+/// # Errors
+///
+/// Returns an error if reading from `reader` fails.
 pub fn hash_reader<R: Read>(mut reader: R) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; CHUNK_SIZE];
@@ -42,7 +59,11 @@ pub fn hash_reader<R: Read>(mut reader: R) -> Result<String> {
     Ok(to_hex(&hasher.finalize()))
 }
 
-/// Hashes a file on disk.
+/// Hashes a file on disk in streaming 64 KiB chunks.
+///
+/// # Errors
+///
+/// Returns an error if `path` cannot be opened or read.
 pub fn hash_file(path: &Path) -> Result<String> {
     let file = File::open(path)
         .with_context(|| format!("failed to open `{}` for hashing", path.display()))?;
@@ -53,13 +74,29 @@ pub fn hash_file(path: &Path) -> Result<String> {
 
 /// Returns `true` when the file on disk hashes to `expected`.
 ///
-/// The comparison is case-insensitive so manifests written by other tools
-/// (uppercase hex) still verify.
+/// The comparison is ASCII case-insensitive so manifests written by external
+/// tools using uppercase hex still verify.
+///
+/// # Errors
+///
+/// Returns an error if `path` cannot be opened or read.
 pub fn file_matches(path: &Path, expected: &str) -> Result<bool> {
     Ok(hash_file(path)?.eq_ignore_ascii_case(expected))
 }
 
-/// Cheap shape check for a digest read from an untrusted manifest.
+/// Cheap shape check for a SHA-256 hex digest read from an untrusted manifest.
+///
+/// # Examples
+///
+/// ```
+/// use lemmigrate_core::hasher::is_valid_digest;
+///
+/// assert!(is_valid_digest(
+///     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+/// ));
+/// assert!(!is_valid_digest("not-a-sha256"));
+/// ```
+#[must_use]
 pub fn is_valid_digest(value: &str) -> bool {
     value.len() == DIGEST_HEX_LEN && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -69,8 +106,8 @@ fn to_hex(bytes: &[u8]) -> String {
 
     let mut out = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
+        out.push(HEX[usize::from(byte >> 4)] as char);
+        out.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     out
 }
@@ -110,7 +147,9 @@ mod tests {
     #[test]
     fn reader_and_bytes_agree_across_chunk_boundaries() {
         // Larger than CHUNK_SIZE so the streaming loop runs several iterations.
-        let payload: Vec<u8> = (0..CHUNK_SIZE * 3 + 7).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..CHUNK_SIZE * 3 + 7)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
 
         assert_eq!(
             hash_reader(Cursor::new(&payload)).unwrap(),
@@ -132,7 +171,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gone.txt");
 
-        let error = hash_file(&path).unwrap_err().to_string();
+        let error = hash_file(&path).unwrap_err().display_chain();
 
         assert!(error.contains("gone.txt"), "unexpected error: {error}");
     }

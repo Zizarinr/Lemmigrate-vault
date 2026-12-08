@@ -1,14 +1,14 @@
 //! Thin indirection over [`std::process::Command`].
 //!
-//! Every external tool Lemmigrate drives (`winget`, `netsh`) goes through
-//! [`CommandRunner`]. Production code uses [`SystemRunner`]; tests swap in a
-//! fake so the command construction and output parsing can be verified without
-//! a real Windows host.
+//! Every external tool Lemmigrate drives (`winget`, `netsh`, `reg`, `net`,
+//! `powershell.exe`) goes through [`CommandRunner`]. Production code uses
+//! [`SystemRunner`]; tests swap in a scripted fake so command construction and
+//! output parsing can be verified without mutating a real Windows host.
 
 use std::ffi::OsString;
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use crate::error::{Error, Result};
 
 /// What an external command left behind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,27 +17,36 @@ pub struct CommandOutput {
     pub program: String,
     /// Exit code, or `None` when the process was killed by a signal.
     pub status: Option<i32>,
+    /// Captured standard output (UTF-8 lossy).
     pub stdout: String,
+    /// Captured standard error (UTF-8 lossy).
     pub stderr: String,
 }
 
 impl CommandOutput {
-    /// Exit code 0.
+    /// Returns `true` when the command exited with code `0`.
+    #[must_use]
     pub fn success(&self) -> bool {
         self.status == Some(0)
     }
 
-    /// Turns a non-zero exit into an error that carries the tool's own message.
+    /// Turns a non-zero exit into an [`Error::CommandFailed`] carrying the tool's
+    /// first diagnostic line.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::CommandFailed`] if `self.status` is anything other than
+    /// `Some(0)`.
     pub fn ensure_success(&self) -> Result<&Self> {
         if self.success() {
             return Ok(self);
         }
 
-        let detail = self.failure_detail();
-        match self.status {
-            Some(code) => bail!("`{}` exited with status {code}{detail}", self.program),
-            None => bail!("`{}` was terminated by a signal{detail}", self.program),
-        }
+        Err(Error::CommandFailed {
+            program: self.program.clone(),
+            status: self.status,
+            detail: self.failure_detail(),
+        })
     }
 
     /// First meaningful line of output, preferring stderr, for error context.
@@ -56,20 +65,26 @@ impl CommandOutput {
 pub trait CommandRunner {
     /// Runs `program` with `args`, waiting for it to finish.
     ///
-    /// Returns `Err` only when the process could not be launched at all; a
-    /// non-zero exit is reported through [`CommandOutput::status`].
+    /// # Errors
+    ///
+    /// Returns [`Error::CommandLaunch`] only when the process could not be
+    /// spawned at all; a non-zero exit code is reported via [`CommandOutput::status`].
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput>;
 }
 
-/// Runs commands for real, via [`std::process::Command`].
+/// Runs commands for real via [`std::process::Command`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput> {
-        let output = Command::new(program).args(args).output().with_context(|| {
-            format!("failed to launch `{program}` — is it installed and on PATH?")
-        })?;
+        let output = Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|source| Error::CommandLaunch {
+                program: program.to_string(),
+                source,
+            })?;
 
         Ok(CommandOutput {
             program: program.to_string(),
@@ -301,7 +316,7 @@ mod tests {
 
         // Queue is drained: further calls succeed with no output.
         assert!(third.success());
-        assert!(third.stdout.is_empty());
+        assert_eq!(third.stdout, "");
 
         assert_eq!(
             runner.command_lines(),
@@ -324,14 +339,14 @@ mod tests {
 
     #[test]
     fn launching_a_missing_program_is_an_error() {
-        let error = SystemRunner
+        let err = SystemRunner
             .run("lemmigrate-does-not-exist", &[])
-            .unwrap_err()
-            .to_string();
+            .unwrap_err();
 
+        assert!(matches!(err, Error::CommandLaunch { .. }));
         assert!(
-            error.contains("lemmigrate-does-not-exist"),
-            "unexpected: {error}"
+            err.to_string().contains("lemmigrate-does-not-exist"),
+            "unexpected: {err}"
         );
     }
 }

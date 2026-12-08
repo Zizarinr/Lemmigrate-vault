@@ -11,7 +11,6 @@ name = "lemmigrate_core"
 path = "src/lib.rs"
 
 [dependencies]
-anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -21,3 +20,6 @@ tar.workspace = true
 tempfile.workspace = true
 walkdir.workspace = true
 zstd.workspace = true
+
+[lints]
+workspace = true

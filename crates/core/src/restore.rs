@@ -13,10 +13,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use tempfile::TempDir;
 
-use crate::capture::StepStatus;
+use crate::capture::{Selection, StepStatus};
+use crate::error::{Error, Result, ResultExt as _};
 use crate::manifest::{self, Manifest, VerificationIssue};
 use crate::packager;
 use crate::process::CommandRunner;
@@ -26,19 +26,36 @@ use crate::{wallpaper, wifi, winget};
 /// Where a restored wallpaper is installed, relative to the destination.
 const WALLPAPER_DIR: &str = "Pictures/Lemmigrate";
 
+/// Policy controlling whether existing destination files may be overwritten.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OverwritePolicy {
+    /// Keep any file that already exists at the destination (safe default).
+    #[default]
+    SkipExisting,
+    /// Replace existing destination files with their archived versions.
+    Overwrite,
+}
+
+impl OverwritePolicy {
+    /// Returns `true` when existing files should be overwritten.
+    #[must_use]
+    pub const fn is_overwrite(self) -> bool {
+        matches!(self, Self::Overwrite)
+    }
+}
+
 /// What to restore and where.
 #[derive(Debug, Clone)]
 pub struct RestoreOptions {
+    /// Path of the `.lmg` archive to restore.
     pub archive_path: PathBuf,
     /// Root the archive's `files/` tree is written under, normally the user's
     /// profile directory.
     pub destination: PathBuf,
-    /// Replace files that already exist. Off by default: a migration must not
-    /// clobber work already done on the new machine.
-    pub overwrite: bool,
-    pub include_apps: bool,
-    pub include_wifi: bool,
-    pub include_wallpaper: bool,
+    /// How to handle files that already exist under `destination`.
+    pub overwrite: OverwritePolicy,
+    /// Which optional categories (`apps`, `wifi`, `wallpaper`) to apply.
+    pub selection: Selection,
 }
 
 /// What would happen to one file.
@@ -46,7 +63,7 @@ pub struct RestoreOptions {
 pub enum FileAction {
     /// Not present on the target; will be written.
     Create,
-    /// Present and will be replaced, because `--overwrite` was given.
+    /// Present and will be replaced, because [`OverwritePolicy::Overwrite`] was requested.
     Overwrite,
     /// Present and will be left alone.
     SkipExisting,
@@ -55,15 +72,20 @@ pub enum FileAction {
 /// One file in the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedFile {
+    /// Path inside the archive (e.g. `files/Documents/notes.txt`).
     pub archive_path: String,
+    /// Target path on the destination filesystem.
     pub destination: PathBuf,
+    /// Planned write or skip decision.
     pub action: FileAction,
 }
 
 /// Everything a restore would do, before anything is done.
 #[derive(Debug, Clone)]
 pub struct RestorePlan {
+    /// Parsed `manifest.json` from the archive.
     pub manifest: Manifest,
+    /// Planned actions for every user file under `files/`.
     pub files: Vec<PlannedFile>,
     /// Package identifiers `winget import` would install.
     pub packages: Vec<String>,
@@ -78,10 +100,13 @@ pub struct RestorePlan {
 
 impl RestorePlan {
     /// Whether every file in the archive matched its recorded hash.
+    #[must_use]
     pub fn is_verified(&self) -> bool {
         self.issues.is_empty()
     }
 
+    /// Count of files that will be created or overwritten.
+    #[must_use]
     pub fn files_to_write(&self) -> usize {
         self.files
             .iter()
@@ -89,6 +114,8 @@ impl RestorePlan {
             .count()
     }
 
+    /// Count of existing files that will be skipped.
+    #[must_use]
     pub fn files_to_skip(&self) -> usize {
         self.files.len() - self.files_to_write()
     }
@@ -97,11 +124,17 @@ impl RestorePlan {
 /// What a restore actually did.
 #[derive(Debug, Clone)]
 pub struct RestoreReport {
+    /// Number of user files written to the destination.
     pub files_written: usize,
+    /// Number of existing user files left untouched.
     pub files_skipped: usize,
+    /// Total bytes written to the destination.
     pub bytes_written: u64,
+    /// Outcome of `winget import`.
     pub apps: StepStatus,
+    /// Outcome of Wi-Fi profile imports.
     pub wifi: StepStatus,
+    /// Outcome of wallpaper installation.
     pub wallpaper: StepStatus,
     /// Wi-Fi profiles that failed to import, with the reason. One bad profile
     /// does not stop the others.
@@ -111,35 +144,44 @@ pub struct RestoreReport {
 /// An extracted, verified archive and the plan derived from it.
 ///
 /// Holds the temp directory open: dropping this cleans up the extraction.
+#[derive(Debug)]
 pub struct PreparedRestore {
     staging: TempDir,
     plan: RestorePlan,
 }
 
 impl PreparedRestore {
+    /// Inspects the verified restore plan prior to applying changes.
+    #[must_use]
     pub fn plan(&self) -> &RestorePlan {
         &self.plan
     }
 
-    /// Where the archive was extracted.
+    /// Temporary directory where the archive was extracted.
+    #[must_use]
     pub fn staging_dir(&self) -> &Path {
         self.staging.path()
     }
 
-    /// Carries out the plan: files, then Wi-Fi, then apps.
+    /// Carries out the plan: files, then Wi-Fi, wallpaper, and apps.
     ///
     /// Files come first because they are the irreplaceable part; app installs
     /// are the slowest and the most likely to need the network.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::VerificationFailed`] if any file in the archive failed
+    /// SHA-256 verification, or an I/O error if copying user files to the
+    /// destination fails.
     pub fn apply(
         &self,
         options: &RestoreOptions,
         runner: &dyn CommandRunner,
     ) -> Result<RestoreReport> {
         if !self.plan.is_verified() {
-            bail!(
-                "refusing to restore: {} file(s) in the archive failed checksum verification",
-                self.plan.issues.len()
-            );
+            return Err(Error::VerificationFailed {
+                issue_count: self.plan.issues.len(),
+            });
         }
 
         let (files_written, bytes_written) = self.restore_files()?;
@@ -162,7 +204,7 @@ impl PreparedRestore {
         options: &RestoreOptions,
         runner: &dyn CommandRunner,
     ) -> StepStatus {
-        if !options.include_wallpaper {
+        if !options.selection.wallpaper {
             return StepStatus::Disabled;
         }
 
@@ -175,7 +217,7 @@ impl PreparedRestore {
 
         match wallpaper::import(runner, &source, destination) {
             Ok(()) => StepStatus::Done(destination.display().to_string()),
-            Err(error) => StepStatus::Skipped(format!("{error:#}")),
+            Err(error) => StepStatus::Skipped(error.display_chain()),
         }
     }
 
@@ -213,7 +255,7 @@ impl PreparedRestore {
         options: &RestoreOptions,
         runner: &dyn CommandRunner,
     ) -> (StepStatus, Vec<String>) {
-        if !options.include_wifi {
+        if !options.selection.wifi {
             return (StepStatus::Disabled, Vec::new());
         }
         if self.plan.wifi_profiles.is_empty() {
@@ -226,7 +268,7 @@ impl PreparedRestore {
         let folder = manifest::resolve_under(self.staging.path(), wifi::ARCHIVE_DIR);
         let profiles = match wifi::profiles_in(&folder) {
             Ok(profiles) => profiles,
-            Err(error) => return (StepStatus::Skipped(format!("{error:#}")), Vec::new()),
+            Err(error) => return (StepStatus::Skipped(error.display_chain()), Vec::new()),
         };
 
         let mut imported = 0;
@@ -235,7 +277,7 @@ impl PreparedRestore {
         for profile in &profiles {
             match wifi::import_profile(runner, &profile.path) {
                 Ok(()) => imported += 1,
-                Err(error) => failures.push(format!("{}: {error:#}", profile.name)),
+                Err(error) => failures.push(format!("{}: {}", profile.name, error.display_chain())),
             }
         }
 
@@ -249,7 +291,7 @@ impl PreparedRestore {
     }
 
     fn restore_apps(&self, options: &RestoreOptions, runner: &dyn CommandRunner) -> StepStatus {
-        if !options.include_apps {
+        if !options.selection.apps {
             return StepStatus::Disabled;
         }
         if self.plan.packages.is_empty() {
@@ -262,7 +304,7 @@ impl PreparedRestore {
         let app_list = manifest::resolve_under(self.staging.path(), winget::ARCHIVE_PATH);
         match winget::import(runner, &app_list) {
             Ok(()) => StepStatus::Done(format!("{} packages requested", self.plan.packages.len())),
-            Err(error) => StepStatus::Skipped(format!("{error:#}")),
+            Err(error) => StepStatus::Skipped(error.display_chain()),
         }
     }
 }
@@ -271,6 +313,12 @@ impl PreparedRestore {
 ///
 /// Touches nothing outside its own temp directory, so this is safe to call for
 /// `--dry-run`.
+///
+/// # Errors
+///
+/// Returns an error if creating the extraction temp directory fails, if the
+/// archive cannot be unpacked or contains an unsafe path, or if `manifest.json`
+/// is missing, malformed, or uses an unsupported schema version.
 pub fn prepare(options: &RestoreOptions) -> Result<PreparedRestore> {
     let staging = tempfile::tempdir().context("failed to create an extraction directory")?;
 
@@ -333,7 +381,7 @@ fn plan_files(
 
         let action = if !destination.exists() {
             FileAction::Create
-        } else if options.overwrite {
+        } else if options.overwrite.is_overwrite() {
             FileAction::Overwrite
         } else {
             FileAction::SkipExisting
@@ -435,9 +483,10 @@ mod tests {
             &CaptureOptions {
                 archive_path: archive.clone(),
                 directories: vec![documents],
-                include_apps: true,
-                include_wifi: true,
-                include_wallpaper: false,
+                selection: Selection {
+                    wallpaper: false,
+                    ..Selection::all()
+                },
             },
             &runner,
         )
@@ -450,10 +499,11 @@ mod tests {
         RestoreOptions {
             archive_path: archive.to_path_buf(),
             destination: destination.to_path_buf(),
-            overwrite: false,
-            include_apps: true,
-            include_wifi: true,
-            include_wallpaper: false,
+            overwrite: OverwritePolicy::SkipExisting,
+            selection: Selection {
+                wallpaper: false,
+                ..Selection::all()
+            },
         }
     }
 
@@ -517,14 +567,14 @@ mod tests {
         let options = options(&archive, target.path());
 
         let prepared = prepare(&options).unwrap();
-        // netsh add profile, winget --version, winget import.
+        // netsh add profile (user=all), winget --version, winget import.
         let runner = FakeRunner::new().ok("").ok("v1.29.279.0").ok("");
         let report = prepared.apply(&options, &runner).unwrap();
 
         assert_eq!(report.files_written, 2);
         assert_eq!(report.files_skipped, 0);
         assert_eq!(report.bytes_written, 3 + 8);
-        assert!(report.wifi_failures.is_empty());
+        assert_eq!(report.wifi_failures, [] as [String; 0]);
         assert_eq!(report.wifi, StepStatus::Done("1 of 1 profiles".to_string()));
         assert_eq!(
             report.apps,
@@ -577,7 +627,7 @@ mod tests {
         fs::write(target.path().join("Documents/notes.txt"), b"lama").unwrap();
 
         let mut options = options(&archive, target.path());
-        options.overwrite = true;
+        options.overwrite = OverwritePolicy::Overwrite;
 
         let prepared = prepare(&options).unwrap();
         assert_eq!(prepared.plan().files_to_write(), 2);
@@ -628,11 +678,10 @@ mod tests {
         };
 
         assert!(!damaged.plan().is_verified());
-        let error = damaged
-            .apply(&options, &FakeRunner::new())
-            .unwrap_err()
-            .to_string();
+        let err = damaged.apply(&options, &FakeRunner::new()).unwrap_err();
+        assert!(matches!(err, Error::VerificationFailed { issue_count: 1 }));
 
+        let error = err.to_string();
         assert!(
             error.contains("failed checksum verification"),
             "got: {error}"
@@ -649,8 +698,7 @@ mod tests {
         let (_home, archive) = captured_archive();
         let target = tempfile::tempdir().unwrap();
         let mut options = options(&archive, target.path());
-        options.include_apps = false;
-        options.include_wifi = false;
+        options.selection = Selection::none();
 
         let prepared = prepare(&options).unwrap();
         let runner = FakeRunner::new();
@@ -669,8 +717,9 @@ mod tests {
         let options = options(&archive, target.path());
 
         let prepared = prepare(&options).unwrap();
-        // The single netsh import fails; winget still runs afterwards.
+        // Both `user=all` and `user=current` fail on the corrupt profile; winget still runs.
         let runner = FakeRunner::new()
+            .fail(1, "The profile is not valid.")
             .fail(1, "The profile is not valid.")
             .ok("v1.29.279.0")
             .ok("");
@@ -683,6 +732,25 @@ mod tests {
         // Files and apps were unaffected by the Wi-Fi failure.
         assert_eq!(report.files_written, 2);
         assert!(report.apps.is_done());
+    }
+
+    #[test]
+    fn restore_wifi_succeeds_via_current_user_fallback_when_non_elevated() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let options = options(&archive, target.path());
+
+        let prepared = prepare(&options).unwrap();
+        // `user=all` denied, `user=current` succeeds, then winget runs.
+        let runner = FakeRunner::new()
+            .fail(1, "Access is denied.")
+            .ok("")
+            .ok("v1.29.279.0")
+            .ok("");
+        let report = prepared.apply(&options, &runner).unwrap();
+
+        assert_eq!(report.wifi_failures, [] as [String; 0]);
+        assert_eq!(report.wifi, StepStatus::Done("1 of 1 profiles".to_string()));
     }
 
     #[test]
@@ -715,11 +783,10 @@ mod tests {
         fs::write(&paper, PNG).unwrap();
 
         let archive = home.path().join("backup.lmg");
-        let paper_for_reg = paper.clone();
         let runner = FakeRunner::new()
             .ok("Microsoft Windows [Version 10.0.26200.7171]")
             .ok_writing(
-                &format!("    WallPaper    REG_SZ    {}\r\n", paper_for_reg.display()),
+                &format!("    WallPaper    REG_SZ    {}\r\n", paper.display()),
                 |_| {},
             );
 
@@ -727,9 +794,10 @@ mod tests {
             &CaptureOptions {
                 archive_path: archive.clone(),
                 directories: vec![documents],
-                include_apps: false,
-                include_wifi: false,
-                include_wallpaper: true,
+                selection: Selection {
+                    wallpaper: true,
+                    ..Selection::none()
+                },
             },
             &runner,
         )
@@ -744,9 +812,10 @@ mod tests {
         let target = tempfile::tempdir().unwrap();
 
         let mut options = options(&archive, target.path());
-        options.include_apps = false;
-        options.include_wifi = false;
-        options.include_wallpaper = true;
+        options.selection = Selection {
+            wallpaper: true,
+            ..Selection::none()
+        };
 
         let prepared = prepare(&options).unwrap();
 
@@ -783,7 +852,7 @@ mod tests {
         let (_home, archive) = captured_archive();
         let target = tempfile::tempdir().unwrap();
         let mut options = options(&archive, target.path());
-        options.include_wallpaper = true;
+        options.selection.wallpaper = true;
 
         let prepared = prepare(&options).unwrap();
 
@@ -803,9 +872,7 @@ mod tests {
         let target = tempfile::tempdir().unwrap();
 
         let mut options = options(&archive, target.path());
-        options.include_apps = false;
-        options.include_wifi = false;
-        options.include_wallpaper = false;
+        options.selection = Selection::none();
 
         let prepared = prepare(&options).unwrap();
         let runner = FakeRunner::new();

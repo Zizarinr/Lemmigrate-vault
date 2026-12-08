@@ -5,20 +5,61 @@
 //! manifest covering everything is written, and finally the whole lot is
 //! streamed into the `.lmg`.
 //!
-//! No step is allowed to sink the capture. A machine with no `winget`, no
-//! wireless adapter, or a locked file still produces a restorable archive —
+//! No optional step is allowed to sink the capture. A machine with no `winget`,
+//! no wireless adapter, or a locked file still produces a restorable archive —
 //! what was missed is reported instead.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
+use crate::error::{Error, Result, ResultExt as _};
 use crate::manifest::{self, MANIFEST_FILE_NAME, Manifest};
 use crate::packager::{self, ArchiveEntry, PackSummary};
-use crate::process::CommandRunner;
+use crate::process::{CommandOutput, CommandRunner};
 use crate::scanner::{self, SkippedFile};
 use crate::{wallpaper, wifi, winget};
+
+/// Optional migration categories, mirroring the category checklist of macOS
+/// Migration Assistant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    /// Installed application list (`winget export` / `winget import`).
+    pub apps: bool,
+    /// Saved wireless network profiles (`netsh wlan`).
+    pub wifi: bool,
+    /// Desktop wallpaper image and registry setting.
+    pub wallpaper: bool,
+}
+
+impl Selection {
+    /// Selects every optional category (`apps`, `wifi`, and `wallpaper`).
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            apps: true,
+            wifi: true,
+            wallpaper: true,
+        }
+    }
+
+    /// Selects no optional categories (user folders only).
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            apps: false,
+            wifi: false,
+            wallpaper: false,
+        }
+    }
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self::all()
+    }
+}
 
 /// What to capture and where to put it.
 #[derive(Debug, Clone)]
@@ -27,15 +68,14 @@ pub struct CaptureOptions {
     pub archive_path: PathBuf,
     /// Absolute paths of the user folders to include.
     pub directories: Vec<PathBuf>,
-    pub include_apps: bool,
-    pub include_wifi: bool,
-    pub include_wallpaper: bool,
+    /// Which optional system categories to include alongside `directories`.
+    pub selection: Selection,
 }
 
-/// How one optional capture step turned out.
+/// How one optional capture or restore step turned out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepStatus {
-    /// Completed, with a human-readable detail.
+    /// Completed, with a human-readable summary.
     Done(String),
     /// Attempted or unavailable, with the reason. Not an error.
     Skipped(String),
@@ -44,11 +84,14 @@ pub enum StepStatus {
 }
 
 impl StepStatus {
+    /// Returns `true` if the step succeeded.
+    #[must_use]
     pub fn is_done(&self) -> bool {
         matches!(self, Self::Done(_))
     }
 
-    /// The detail or reason, for printing.
+    /// The summary detail or skip reason, for human-readable output.
+    #[must_use]
     pub fn detail(&self) -> &str {
         match self {
             Self::Done(detail) | Self::Skipped(detail) => detail,
@@ -60,21 +103,33 @@ impl StepStatus {
 /// What a capture produced.
 #[derive(Debug, Clone)]
 pub struct CaptureReport {
+    /// Path where the `.lmg` archive was written.
     pub archive_path: PathBuf,
+    /// Detected source Windows label (e.g. `"Windows 11 (build 26200)"`).
     pub source_os: String,
+    /// Outcome of the `winget export` step.
     pub apps: StepStatus,
+    /// Outcome of the Wi-Fi profile export step.
     pub wifi: StepStatus,
+    /// Outcome of the desktop wallpaper capture step.
     pub wallpaper: StepStatus,
     /// Number of user files captured.
     pub files: usize,
-    /// Size of those files before compression.
+    /// Size of those user files before compression, in bytes.
     pub file_bytes: u64,
-    /// User files that could not be read.
+    /// User files or symlinks that could not be read.
     pub skipped: Vec<SkippedFile>,
+    /// Final compression and archive byte counts.
     pub pack: PackSummary,
 }
 
 /// Runs a capture end to end.
+///
+/// # Errors
+///
+/// Returns an error if the temporary staging directory cannot be created, if
+/// any requested user directory in `options.directories` does not exist, or if
+/// writing the final `.lmg` archive fails.
 pub fn run(options: &CaptureOptions, runner: &dyn CommandRunner) -> Result<CaptureReport> {
     let staging = tempfile::tempdir().context("failed to create a staging directory")?;
     let source_os = detect_source_os(runner);
@@ -121,7 +176,7 @@ fn capture_apps(
     runner: &dyn CommandRunner,
     staging: &Path,
 ) -> StepStatus {
-    if !options.include_apps {
+    if !options.selection.apps {
         return StepStatus::Disabled;
     }
     if !winget::is_available(runner) {
@@ -130,12 +185,12 @@ fn capture_apps(
 
     let out = manifest::resolve_under(staging, winget::ARCHIVE_PATH);
     match winget::export(runner, &out) {
-        Err(error) => StepStatus::Skipped(format!("{error:#}")),
+        Err(error) => StepStatus::Skipped(error.display_chain()),
         Ok(()) => match winget::read_export(&out) {
             Ok(export) => StepStatus::Done(format!("{} packages", export.package_count())),
             // The file exists but we cannot read it back, so restore could not
             // either. Keep it in the archive, but do not claim it is usable.
-            Err(error) => StepStatus::Skipped(format!("{error:#}")),
+            Err(error) => StepStatus::Skipped(error.display_chain()),
         },
     }
 }
@@ -151,7 +206,7 @@ fn capture_wifi(
     runner: &dyn CommandRunner,
     staging: &Path,
 ) -> StepStatus {
-    if !options.include_wifi {
+    if !options.selection.wifi {
         return StepStatus::Disabled;
     }
 
@@ -159,12 +214,12 @@ fn capture_wifi(
 
     let announced = match wifi::export_all(runner, &folder) {
         Ok(profiles) => profiles.len(),
-        Err(error) => return StepStatus::Skipped(format!("{error:#}")),
+        Err(error) => return StepStatus::Skipped(error.display_chain()),
     };
 
     let on_disk = match wifi::profiles_in(&folder) {
         Ok(profiles) => profiles.len(),
-        Err(error) => return StepStatus::Skipped(format!("{error:#}")),
+        Err(error) => return StepStatus::Skipped(error.display_chain()),
     };
 
     match on_disk {
@@ -183,14 +238,14 @@ fn capture_wallpaper(
     runner: &dyn CommandRunner,
     staging: &Path,
 ) -> StepStatus {
-    if !options.include_wallpaper {
+    if !options.selection.wallpaper {
         return StepStatus::Disabled;
     }
 
     match wallpaper::export(runner, staging) {
         Ok(Some(archive_path)) => StepStatus::Done(archive_path),
         Ok(None) => StepStatus::Skipped("no wallpaper is set".to_string()),
-        Err(error) => StepStatus::Skipped(format!("{error:#}")),
+        Err(error) => StepStatus::Skipped(error.display_chain()),
     }
 }
 
@@ -207,10 +262,13 @@ fn stage_entries(staging: &Path, manifest: &mut Manifest) -> Result<Vec<ArchiveE
             continue;
         }
 
-        let relative = entry
-            .path()
-            .strip_prefix(staging)
-            .context("walked outside the staging directory")?;
+        let relative =
+            entry
+                .path()
+                .strip_prefix(staging)
+                .map_err(|_| Error::UnsafeArchivePath {
+                    detail: "walked outside the staging directory".to_string(),
+                })?;
         let archive_path = manifest::normalize_archive_path(relative)?;
 
         manifest.add_file(&archive_path, entry.path())?;
@@ -224,17 +282,12 @@ fn stage_entries(staging: &Path, manifest: &mut Manifest) -> Result<Vec<ArchiveE
 ///
 /// Falls back to a generic label; this is a label for humans reading a
 /// manifest, never something restore branches on.
+#[must_use]
 pub fn detect_source_os(runner: &dyn CommandRunner) -> String {
     runner
-        .run(
-            "cmd",
-            &[
-                std::ffi::OsString::from("/c"),
-                std::ffi::OsString::from("ver"),
-            ],
-        )
+        .run("cmd", &[OsString::from("/c"), OsString::from("ver")])
         .ok()
-        .filter(|output| output.success())
+        .filter(CommandOutput::success)
         .and_then(|output| parse_os_name(&output.stdout))
         .unwrap_or_else(|| "Windows".to_string())
 }
@@ -298,9 +351,10 @@ mod tests {
         CaptureOptions {
             archive_path: archive.to_path_buf(),
             directories: dirs,
-            include_apps: true,
-            include_wifi: true,
-            include_wallpaper: false,
+            selection: Selection {
+                wallpaper: false,
+                ..Selection::all()
+            },
         }
     }
 
@@ -349,7 +403,7 @@ mod tests {
 
         assert_eq!(report.files, 2);
         assert_eq!(report.file_bytes, 3 + 8);
-        assert!(report.skipped.is_empty());
+        assert_eq!(report.skipped, [] as [SkippedFile; 0]);
         assert_eq!(report.source_os, "Windows 11 (build 26200)");
         assert_eq!(report.apps, StepStatus::Done("2 packages".to_string()));
         assert_eq!(report.wifi, StepStatus::Done("2 profiles".to_string()));
@@ -445,7 +499,7 @@ mod tests {
         let manifest = Manifest::read_from(&restored.path().join(MANIFEST_FILE_NAME)).unwrap();
         let issues = manifest.verify_files(restored.path()).unwrap();
 
-        assert!(issues.is_empty(), "verification failed: {issues:?}");
+        assert_eq!(issues, [] as [manifest::VerificationIssue; 0]);
         assert_eq!(
             fs::read_to_string(restored.path().join("files/Documents/notes.txt")).unwrap(),
             "abc"
@@ -519,8 +573,7 @@ mod tests {
 
         let runner = FakeRunner::new().ok("Microsoft Windows [Version 10.0.26200.7171]");
         let mut options = options(&archive, vec![dir.path().join("Documents")]);
-        options.include_apps = false;
-        options.include_wifi = false;
+        options.selection = Selection::none();
 
         let report = run(&options, &runner).unwrap();
 
@@ -557,9 +610,10 @@ mod tests {
         let archive = out.path().join("backup.lmg");
 
         let mut options = options(&archive, vec![dir.path().join("Documents")]);
-        options.include_apps = false;
-        options.include_wifi = false;
-        options.include_wallpaper = true;
+        options.selection = Selection {
+            wallpaper: true,
+            ..Selection::none()
+        };
 
         // `cmd /c ver`, then `reg query` for the wallpaper path.
         let runner = FakeRunner::new()
@@ -588,9 +642,10 @@ mod tests {
         let archive = out.path().join("backup.lmg");
 
         let mut options = options(&archive, vec![dir.path().join("Documents")]);
-        options.include_apps = false;
-        options.include_wifi = false;
-        options.include_wallpaper = true;
+        options.selection = Selection {
+            wallpaper: true,
+            ..Selection::none()
+        };
 
         let runner = FakeRunner::new()
             .ok("Microsoft Windows [Version 10.0.26200.7171]")
@@ -612,9 +667,10 @@ mod tests {
         let archive = out.path().join("backup.lmg");
 
         let mut options = options(&archive, vec![dir.path().join("Documents")]);
-        options.include_apps = false;
-        options.include_wifi = false;
-        options.include_wallpaper = true;
+        options.selection = Selection {
+            wallpaper: true,
+            ..Selection::none()
+        };
 
         let runner = FakeRunner::new()
             .ok("Microsoft Windows [Version 10.0.26200.7171]")

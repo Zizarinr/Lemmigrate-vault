@@ -8,14 +8,18 @@ use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::error::{Error, Result, ResultExt as _};
 use crate::hasher;
 use crate::timestamp;
 
 /// Schema version written by this build (SPEC.md §5).
 pub const SCHEMA_VERSION: &str = "0.1.0";
+
+/// Parsed `(major, minor)` of [`SCHEMA_VERSION`], avoiding fallible runtime
+/// parsing of our own compile-time constant.
+const OWN_SCHEMA_MAJOR_MINOR: (u64, u64) = (0, 1);
 
 /// Canonical file name of the manifest inside an archive.
 pub const MANIFEST_FILE_NAME: &str = "manifest.json";
@@ -32,19 +36,34 @@ pub struct FileEntry {
 /// Contents of `manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
+    /// Semver schema version string (e.g. `"0.1.0"`).
     pub schema_version: String,
     /// RFC 3339 UTC timestamp of the capture.
     pub created_at: String,
-    /// Human-readable OS of the source machine, e.g. `Windows 11`.
+    /// Human-readable OS of the source machine, e.g. `Windows 11 (build 26200)`.
     pub source_os: String,
+    /// Whether `apps/winget.json` is present in the archive.
     pub apps_included: bool,
+    /// Whether `settings/wifi/*.xml` profiles are present in the archive.
     pub wifi_included: bool,
+    /// Every regular file stored in the archive alongside its SHA-256 digest.
     #[serde(default)]
     pub files: Vec<FileEntry>,
 }
 
 impl Manifest {
     /// Starts a manifest for a capture happening right now.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use lemmigrate_core::{Manifest, SCHEMA_VERSION};
+    ///
+    /// let manifest = Manifest::new("Windows 11").with_apps(true);
+    /// assert_eq!(manifest.schema_version, SCHEMA_VERSION);
+    /// assert!(manifest.apps_included);
+    /// ```
+    #[must_use]
     pub fn new(source_os: impl Into<String>) -> Self {
         Self {
             schema_version: SCHEMA_VERSION.to_string(),
@@ -72,8 +91,11 @@ impl Manifest {
 
     /// Records an already-hashed entry.
     ///
-    /// Fails on a malformed digest or an unsafe archive path, so a bad entry can
-    /// never reach the manifest.
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsafeArchivePath`] if `relative_path` escapes the
+    /// archive root, or [`Error::InvalidDigest`] if `sha256` is not a 64-char
+    /// hex string.
     pub fn push_entry(
         &mut self,
         relative_path: impl AsRef<Path>,
@@ -83,7 +105,10 @@ impl Manifest {
         let sha256 = sha256.into();
 
         if !hasher::is_valid_digest(&sha256) {
-            bail!("`{relative_path}` has an invalid SHA-256 digest: `{sha256}`");
+            return Err(Error::InvalidDigest {
+                relative_path,
+                digest: sha256,
+            });
         }
 
         self.files.push(FileEntry {
@@ -94,33 +119,53 @@ impl Manifest {
     }
 
     /// Hashes `source` on disk and records it under `relative_path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `source` cannot be hashed or `relative_path` is not a
+    /// safe relative archive path.
     pub fn add_file(&mut self, relative_path: impl AsRef<Path>, source: &Path) -> Result<()> {
         let digest = hasher::hash_file(source)?;
         self.push_entry(relative_path, digest)
     }
 
     /// Looks up an entry by its archive path.
+    #[must_use]
     pub fn entry(&self, relative_path: &str) -> Option<&FileEntry> {
         self.files
             .iter()
             .find(|entry| entry.relative_path == relative_path)
     }
 
+    /// Returns `true` when the manifest lists a desktop wallpaper under `settings/`.
+    #[must_use]
+    pub fn has_wallpaper(&self) -> bool {
+        self.files.iter().any(|entry| {
+            matches!(
+                entry.relative_path.as_str(),
+                "settings/wallpaper.jpg" | "settings/wallpaper.png" | "settings/wallpaper.bmp"
+            )
+        })
+    }
+
     /// Rejects manifests this build cannot read.
     ///
-    /// While the schema is pre-1.0 every minor bump is treated as breaking.
+    /// While the schema is pre-1.0, every minor bump is treated as breaking.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidSchemaVersion`] if `schema_version` is malformed,
+    /// or [`Error::UnsupportedSchema`] if it is incompatible with [`SCHEMA_VERSION`].
     pub fn ensure_supported(&self) -> Result<()> {
-        let (major, minor, _) = parse_version(&self.schema_version)
-            .with_context(|| format!("unreadable schema_version `{}`", self.schema_version))?;
-        let (own_major, own_minor, _) =
-            parse_version(SCHEMA_VERSION).expect("own version is valid");
+        let (major, minor, _) = parse_version(&self.schema_version)?;
+        let (own_major, own_minor) = OWN_SCHEMA_MAJOR_MINOR;
 
         let compatible = major == own_major && (major > 0 || minor == own_minor);
         if !compatible {
-            bail!(
-                "archive schema {} is not supported by this build (expected {SCHEMA_VERSION})",
-                self.schema_version
-            );
+            return Err(Error::UnsupportedSchema {
+                found: self.schema_version.clone(),
+                expected: SCHEMA_VERSION,
+            });
         }
         Ok(())
     }
@@ -129,6 +174,11 @@ impl Manifest {
     ///
     /// An empty result means the archive is intact. Called by `restore` before
     /// anything is written to the target machine.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if an existing file under `root` cannot be read for
+    /// hashing.
     pub fn verify_files(&self, root: &Path) -> Result<Vec<VerificationIssue>> {
         let mut issues = Vec::new();
 
@@ -159,11 +209,20 @@ impl Manifest {
     }
 
     /// Serializes to the pretty JSON that is written into the archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization fails.
     pub fn to_json(&self) -> Result<String> {
         serde_json::to_string_pretty(self).context("failed to serialize manifest")
     }
 
     /// Parses a manifest and checks that this build supports its schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `json` is malformed or declares an unsupported
+    /// `schema_version`.
     pub fn from_json(json: &str) -> Result<Self> {
         let manifest: Self = serde_json::from_str(json).context("failed to parse manifest JSON")?;
         manifest.ensure_supported()?;
@@ -171,6 +230,10 @@ impl Manifest {
     }
 
     /// Writes the manifest to disk, creating parent directories as needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if parent directories or the file cannot be written.
     pub fn write_to(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path
             .parent()
@@ -184,7 +247,12 @@ impl Manifest {
             .with_context(|| format!("failed to write manifest to `{}`", path.display()))
     }
 
-    /// Reads a manifest from disk.
+    /// Reads and validates a manifest from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `path` cannot be read, contains invalid JSON, or
+    /// uses an incompatible schema version.
     pub fn read_from(path: &Path) -> Result<Self> {
         let json = fs::read_to_string(path)
             .with_context(|| format!("failed to read manifest from `{}`", path.display()))?;
@@ -198,14 +266,21 @@ impl Manifest {
 pub enum IssueKind {
     /// Listed in the manifest but absent from the extracted archive.
     Missing,
-    /// Present but its contents changed.
-    DigestMismatch { expected: String, actual: String },
+    /// Present on disk, but its SHA-256 differed from the manifest.
+    DigestMismatch {
+        /// Expected lowercase hex digest from `manifest.json`.
+        expected: String,
+        /// Actual digest computed from the extracted file.
+        actual: String,
+    },
 }
 
 /// A single verification failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationIssue {
+    /// Archive-relative path of the affected file.
     pub relative_path: String,
+    /// Specific failure reason.
     pub kind: IssueKind,
 }
 
@@ -226,36 +301,46 @@ impl fmt::Display for VerificationIssue {
 ///
 /// Rejects absolute paths, drive prefixes and `..` so a hostile manifest cannot
 /// make restore write outside the target directory.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsafeArchivePath`] if `path` is empty, non-UTF-8, absolute,
+/// prefixed with a drive letter, or contains `..`.
 pub fn normalize_archive_path(path: &Path) -> Result<String> {
     let mut parts = Vec::new();
 
     for component in path.components() {
         match component {
             Component::Normal(part) => {
-                let part = part
-                    .to_str()
-                    .ok_or_else(|| anyhow!("`{}` is not valid UTF-8", path.display()))?;
+                let part = part.to_str().ok_or_else(|| Error::UnsafeArchivePath {
+                    detail: format!("`{}` is not valid UTF-8", path.display()),
+                })?;
                 parts.push(part);
             }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                bail!("`{}` is not a safe relative archive path", path.display());
+                return Err(Error::UnsafeArchivePath {
+                    detail: format!("`{}` is not a safe relative archive path", path.display()),
+                });
             }
         }
     }
 
     if parts.is_empty() {
-        bail!("archive path is empty");
+        return Err(Error::UnsafeArchivePath {
+            detail: "archive path is empty".to_string(),
+        });
     }
 
     Ok(parts.join("/"))
 }
 
-/// Resolves a `/`-separated archive path beneath `root` as a native path.
+/// Resolves a `/`-separated archive path beneath `root` as a native OS path.
 ///
-/// Joining the slash-separated string whole does work on Windows, but yields
-/// `C:\dest\Documents/notes.txt` in every message the user reads. Joining
+/// Joining the slash-separated string whole works on Windows, but yields mixed
+/// separators (`C:\dest\Documents/notes.txt`) in user-facing messages. Joining
 /// segment by segment keeps paths native.
+#[must_use]
 pub fn resolve_under(root: &Path, archive_path: &str) -> PathBuf {
     archive_path
         .split('/')
@@ -264,16 +349,30 @@ pub fn resolve_under(root: &Path, archive_path: &str) -> PathBuf {
 }
 
 fn parse_version(version: &str) -> Result<(u64, u64, u64)> {
-    let parts: Vec<&str> = version.split('.').collect();
-    if parts.len() != 3 {
-        bail!("expected exactly three dot-separated numbers");
-    }
-
-    let number = |value: &str| -> Result<u64> {
-        value.parse().context("version components must be numbers")
+    let mut parts = version.split('.');
+    let parse_part = |part: Option<&str>, reason: &'static str| -> Result<u64> {
+        let raw = part.ok_or_else(|| Error::InvalidSchemaVersion {
+            version: version.to_string(),
+            reason,
+        })?;
+        raw.parse::<u64>().map_err(|_| Error::InvalidSchemaVersion {
+            version: version.to_string(),
+            reason: "version components must be numbers",
+        })
     };
 
-    Ok((number(parts[0])?, number(parts[1])?, number(parts[2])?))
+    let major = parse_part(parts.next(), "expected exactly three dot-separated numbers")?;
+    let minor = parse_part(parts.next(), "expected exactly three dot-separated numbers")?;
+    let patch = parse_part(parts.next(), "expected exactly three dot-separated numbers")?;
+
+    if parts.next().is_some() {
+        return Err(Error::InvalidSchemaVersion {
+            version: version.to_string(),
+            reason: "expected exactly three dot-separated numbers",
+        });
+    }
+
+    Ok((major, minor, patch))
 }
 
 #[cfg(test)]
@@ -293,6 +392,12 @@ mod tests {
     }
 
     #[test]
+    fn own_schema_constant_matches_parsed_schema_version() {
+        let (major, minor, _) = parse_version(SCHEMA_VERSION).unwrap();
+        assert_eq!((major, minor), OWN_SCHEMA_MAJOR_MINOR);
+    }
+
+    #[test]
     fn new_manifest_starts_empty_with_current_schema() {
         let manifest = Manifest::new("Windows 11");
 
@@ -300,7 +405,7 @@ mod tests {
         assert_eq!(manifest.source_os, "Windows 11");
         assert!(!manifest.apps_included);
         assert!(!manifest.wifi_included);
-        assert!(manifest.files.is_empty());
+        assert_eq!(manifest.files, [] as [FileEntry; 0]);
         assert!(manifest.created_at.ends_with('Z'));
     }
 
@@ -341,7 +446,10 @@ mod tests {
             "wifi_included": false
         }"#;
 
-        assert!(Manifest::from_json(json).unwrap().files.is_empty());
+        assert_eq!(
+            Manifest::from_json(json).unwrap().files,
+            [] as [FileEntry; 0]
+        );
     }
 
     #[test]
@@ -354,13 +462,22 @@ mod tests {
         let mut manifest = sample();
 
         manifest.schema_version = "0.2.0".to_string();
-        assert!(manifest.ensure_supported().is_err());
+        assert!(matches!(
+            manifest.ensure_supported().unwrap_err(),
+            Error::UnsupportedSchema { .. }
+        ));
 
         manifest.schema_version = "1.0.0".to_string();
-        assert!(manifest.ensure_supported().is_err());
+        assert!(matches!(
+            manifest.ensure_supported().unwrap_err(),
+            Error::UnsupportedSchema { .. }
+        ));
 
         manifest.schema_version = "oops".to_string();
-        assert!(manifest.ensure_supported().is_err());
+        assert!(matches!(
+            manifest.ensure_supported().unwrap_err(),
+            Error::InvalidSchemaVersion { .. }
+        ));
     }
 
     #[test]
@@ -390,7 +507,10 @@ mod tests {
     fn push_entry_rejects_bad_digests_and_unsafe_paths() {
         let mut manifest = Manifest::new("Windows 11");
 
-        assert!(manifest.push_entry("files/notes.txt", "deadbeef").is_err());
+        assert!(matches!(
+            manifest.push_entry("files/notes.txt", "deadbeef"),
+            Err(Error::InvalidDigest { .. })
+        ));
         assert!(
             manifest
                 .push_entry("files/../../etc/passwd", DIGEST_A)
@@ -402,7 +522,7 @@ mod tests {
                 .is_err()
         );
         assert!(manifest.push_entry("", DIGEST_A).is_err());
-        assert!(manifest.files.is_empty());
+        assert_eq!(manifest.files, [] as [FileEntry; 0]);
     }
 
     #[test]
@@ -432,6 +552,17 @@ mod tests {
     }
 
     #[test]
+    fn detects_wallpaper_entry_in_manifest() {
+        let mut manifest = sample();
+        assert!(!manifest.has_wallpaper());
+
+        manifest
+            .push_entry("settings/wallpaper.png", DIGEST_A)
+            .unwrap();
+        assert!(manifest.has_wallpaper());
+    }
+
+    #[test]
     fn add_file_hashes_from_disk() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("notes.txt");
@@ -452,7 +583,10 @@ mod tests {
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(&source, b"abc").unwrap();
 
-        assert!(sample().verify_files(dir.path()).unwrap().is_empty());
+        assert_eq!(
+            sample().verify_files(dir.path()).unwrap(),
+            [] as [VerificationIssue; 0]
+        );
     }
 
     #[test]
@@ -503,7 +637,7 @@ mod tests {
 
         let error = Manifest::read_from(&dir.path().join(MANIFEST_FILE_NAME))
             .unwrap_err()
-            .to_string();
+            .display_chain();
 
         assert!(
             error.contains(MANIFEST_FILE_NAME),

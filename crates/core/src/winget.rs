@@ -9,9 +9,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::error::{Error, Result, ResultExt as _};
 use crate::process::CommandRunner;
 
 /// The executable we drive.
@@ -24,6 +24,7 @@ pub const ARCHIVE_PATH: &str = "apps/winget.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Package {
+    /// Canonical `winget` or `msstore` package identifier (e.g. `"Git.Git"`).
     pub package_identifier: String,
     /// Pinned version, when the export recorded one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +35,7 @@ pub struct Package {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Source {
+    /// Packages exported from this source catalogue.
     #[serde(default)]
     pub packages: Vec<Package>,
 }
@@ -45,6 +47,7 @@ pub struct Source {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Export {
+    /// Package sources recorded by `winget export`.
     #[serde(default)]
     pub sources: Vec<Source>,
 }
@@ -57,7 +60,8 @@ impl Export {
             .flat_map(|source| source.packages.iter())
     }
 
-    /// Package identifiers, for `--dry-run` output.
+    /// Package identifiers, for `--dry-run` and `inspect` output.
+    #[must_use]
     pub fn package_ids(&self) -> Vec<&str> {
         self.packages()
             .map(|package| package.package_identifier.as_str())
@@ -65,6 +69,7 @@ impl Export {
     }
 
     /// Total number of packages recorded.
+    #[must_use]
     pub fn package_count(&self) -> usize {
         self.packages().count()
     }
@@ -73,6 +78,7 @@ impl Export {
 /// Reports whether `winget` can be invoked on this machine.
 ///
 /// Never fails: a missing executable is simply "not available".
+#[must_use]
 pub fn is_available(runner: &dyn CommandRunner) -> bool {
     runner
         .run(PROGRAM, &[OsString::from("--version")])
@@ -83,6 +89,11 @@ pub fn is_available(runner: &dyn CommandRunner) -> bool {
 ///
 /// Creates the parent directory first and fails if `winget` reported success
 /// but wrote nothing, which would otherwise produce a silently empty archive.
+///
+/// # Errors
+///
+/// Returns an error if creating the parent directory fails, if `winget` fails to
+/// launch or exits non-zero, or if `out_path` does not exist afterwards.
 pub fn export(runner: &dyn CommandRunner, out_path: &Path) -> Result<()> {
     run_export(runner, out_path).context("failed to export the installed app list")
 }
@@ -106,10 +117,10 @@ fn run_export(runner: &dyn CommandRunner, out_path: &Path) -> Result<()> {
         .ensure_success()?;
 
     if !out_path.is_file() {
-        bail!(
-            "`winget export` reported success but did not write `{}`",
-            out_path.display()
-        );
+        return Err(Error::MissingCommandOutput {
+            command: "winget export",
+            path: out_path.to_path_buf(),
+        });
     }
 
     Ok(())
@@ -119,6 +130,11 @@ fn run_export(runner: &dyn CommandRunner, out_path: &Path) -> Result<()> {
 ///
 /// `--ignore-unavailable` keeps a restore going when a package has since been
 /// delisted, instead of aborting the whole migration.
+///
+/// # Errors
+///
+/// Returns [`Error::MissingFile`] if `path` does not exist, or an error if
+/// `winget` fails to launch or exits with a non-zero status.
 pub fn import(runner: &dyn CommandRunner, path: &Path) -> Result<()> {
     run_import(runner, path)
         .with_context(|| format!("failed to import the app list from `{}`", path.display()))
@@ -126,7 +142,10 @@ pub fn import(runner: &dyn CommandRunner, path: &Path) -> Result<()> {
 
 fn run_import(runner: &dyn CommandRunner, path: &Path) -> Result<()> {
     if !path.is_file() {
-        bail!("no app list to import at `{}`", path.display());
+        return Err(Error::MissingFile {
+            message: "no app list to import at".to_string(),
+            path: path.to_path_buf(),
+        });
     }
 
     runner
@@ -146,12 +165,31 @@ fn run_import(runner: &dyn CommandRunner, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Parses the contents of a `winget export` file.
+/// Parses the JSON contents of a `winget export` file.
+///
+/// # Errors
+///
+/// Returns an error if `json` is not valid `winget export` JSON.
+///
+/// # Examples
+///
+/// ```
+/// use lemmigrate_core::winget::parse_export;
+///
+/// let export = parse_export(
+///     r#"{"Sources":[{"Packages":[{"PackageIdentifier":"Git.Git"}]}]}"#
+/// ).unwrap();
+/// assert_eq!(export.package_ids(), vec!["Git.Git"]);
+/// ```
 pub fn parse_export(json: &str) -> Result<Export> {
     serde_json::from_str(json).context("failed to parse the winget export file")
 }
 
 /// Reads and parses a `winget export` file from disk.
+///
+/// # Errors
+///
+/// Returns an error if `path` cannot be read or contains malformed JSON.
 pub fn read_export(path: &Path) -> Result<Export> {
     let json =
         fs::read_to_string(path).with_context(|| format!("failed to read `{}`", path.display()))?;
@@ -165,9 +203,9 @@ mod tests {
 
     use crate::process::testing::FakeRunner;
 
-    /// Renders the whole `anyhow` context chain, the way the CLI reports it.
-    fn chain(error: anyhow::Error) -> String {
-        format!("{error:#}")
+    /// Renders the whole context chain, the way the CLI reports it.
+    fn chain(error: &Error) -> String {
+        error.display_chain()
     }
 
     /// Trimmed-down but structurally faithful `winget export` output.
@@ -249,7 +287,7 @@ mod tests {
         let out = dir.path().join("winget.json");
 
         let error = chain(
-            export(
+            &export(
                 &FakeRunner::new().fail(1, "source agreement declined"),
                 &out,
             )
@@ -272,8 +310,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("winget.json");
 
-        let error = chain(export(&FakeRunner::new().ok(""), &out).unwrap_err());
+        let err = export(&FakeRunner::new().ok(""), &out).unwrap_err();
+        assert!(matches!(err.root(), Error::MissingCommandOutput { .. }));
 
+        let error = chain(&err);
         assert!(error.contains("did not write"), "unexpected error: {error}");
     }
 
@@ -300,8 +340,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runner = FakeRunner::new();
 
-        let error = chain(import(&runner, &dir.path().join("absent.json")).unwrap_err());
+        let err = import(&runner, &dir.path().join("absent.json")).unwrap_err();
+        assert!(matches!(err.root(), Error::MissingFile { .. }));
 
+        let error = chain(&err);
         assert!(
             error.contains("no app list to import"),
             "unexpected: {error}"
@@ -337,9 +379,9 @@ mod tests {
     fn parses_an_export_with_no_sources() {
         let export = parse_export(r#"{ "WinGetVersion": "1.9.25180" }"#).unwrap();
 
-        assert!(export.sources.is_empty());
+        assert_eq!(export.sources, [] as [Source; 0]);
         assert_eq!(export.package_count(), 0);
-        assert!(export.package_ids().is_empty());
+        assert_eq!(export.package_ids(), [] as [&str; 0]);
     }
 
     #[test]
@@ -361,7 +403,7 @@ mod tests {
     fn reading_a_missing_export_reports_the_path() {
         let dir = tempfile::tempdir().unwrap();
 
-        let error = chain(read_export(&dir.path().join("absent.json")).unwrap_err());
+        let error = chain(&read_export(&dir.path().join("absent.json")).unwrap_err());
 
         assert!(error.contains("absent.json"), "unexpected error: {error}");
     }

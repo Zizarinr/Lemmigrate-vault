@@ -2,5 +2,6 @@
 **/*.rs.bk
 *.pdb
 
-# Local capture output
+# Local capture output and sandbox staging
 *.lmg
+/sandbox/.run/

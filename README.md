@@ -1,41 +1,42 @@
 # Lemmigrate
 
-Move a Windows machine to a new one: capture your installed apps, Wi-Fi
-profiles, wallpaper and chosen folders into a single `.lmg` archive, then
-restore it on the new laptop — with a dry run that shows exactly what will
-happen before anything changes.
+A **Migration Assistant for Windows**: capture your installed apps, Wi-Fi
+profiles, desktop wallpaper, and standard user folders into a single `.lmg`
+archive, inspect it instantaneously, and restore it onto a new laptop — with a
+verified dry run and optional single-prompt UAC elevation.
 
 Written in Rust. No runtime, no installer, one executable.
 
-> **Status: pre-release (v0.1 development).** Phase 1 is code complete and
-> tested, but it has **not yet been validated by a clean restore in a fresh
-> Windows VM**, which is the release criterion. Treat `.lmg` archives as a
-> convenience, **not** as your only backup.
+> **Status: v0.1 release candidate (Phase 1 feature-complete).** Run the
+> automated [Windows Sandbox verification harness](sandbox/README.md) on a host
+> with Windows Sandbox (or a fresh Windows VM) to execute the clean-machine
+> restore check. Treat `.lmg` archives as a migration convenience, **not** as
+> your only backup.
 
 ---
 
 ## What it migrates
 
-| | Captured via | Restored via |
+| Category | Captured via | Restored via |
 |---|---|---|
 | **Installed apps** | `winget export` | `winget import` |
-| **Wi-Fi profiles** | `netsh wlan export profile key=clear` | `netsh wlan add profile` |
+| **Wi-Fi profiles** | `netsh wlan export profile key=clear` | `netsh wlan add profile` (`user=all`, falling back to `user=current`) |
 | **Desktop wallpaper** | `HKCU\Control Panel\Desktop` | registry + `rundll32` refresh |
-| **User folders** | streamed straight from disk | copied to the destination |
+| **User folders** | streamed straight from disk (default: `Documents`, `Desktop`, `Pictures`, `Music`, `Videos`, `Downloads`) | copied to the destination |
 
-Everything lands in one `.lmg` file with a `manifest.json` recording a SHA-256
-for every entry, so restore can refuse to touch a corrupted archive.
+Everything lands in one `.lmg` file with a leading `manifest.json` recording a
+SHA-256 digest for every entry, so restore refuses to touch a corrupted archive.
 
 ## What it does *not* do
 
 - Move installed programs themselves. It records *which* apps you had and asks
-  `winget` to reinstall them. Apps outside the winget catalogue, and their
-  licences and settings, are not covered.
-- Migrate browser profiles, Outlook data, saved credentials, or the registry
-  beyond the wallpaper.
-- Work across user accounts or domains. Capture and restore assume one user
-  profile.
-- Run on anything but Windows.
+  `winget` to reinstall them. Apps outside the `winget` catalogue, and their
+  licences and app-specific settings, are not covered.
+- Migrate browser profiles, Outlook `.pst`/`.ost` state, saved Windows
+  credentials, or the registry beyond the desktop wallpaper.
+- Work across user accounts or Active Directory domains. Capture and restore
+  assume one user profile.
+- Run on anything other than Windows.
 
 ---
 
@@ -49,7 +50,7 @@ for every entry, so restore can refuse to touch a corrupted archive.
 ## Build
 
 ```powershell
-cargo build --release
+cargo build --release --locked
 ```
 
 The binary lands at `target\release\lemmigrate.exe`.
@@ -57,10 +58,12 @@ The binary lands at `target\release\lemmigrate.exe`.
 > If `cargo` is not on your `PATH`, prefix it:
 > `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`
 
-## Test
+## Test & Quality Gates
 
 ```powershell
-cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 Two smoke tests are `#[ignore]`d because they touch the real machine. Run them
@@ -74,15 +77,30 @@ cargo test -p lemmigrate-core -- --ignored winget
 cargo test -p lemmigrate-core -- --ignored wifi
 ```
 
+To run the clean-machine restore verification in **Windows Sandbox**:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\sandbox\run-sandbox-test.ps1 -Launch
+```
+
+See [sandbox/README.md](sandbox/README.md) for VM instructions if Windows
+Sandbox is not enabled on your edition of Windows.
+
 ---
 
 ## Usage
 
-### On the old laptop
+### 1. On the old laptop — capture
 
 ```powershell
-lemmigrate capture --out D:\backup.lmg --dirs Documents,Desktop
+lemmigrate capture --out D:\backup.lmg
 ```
+
+When `--dirs` is omitted, Lemmigrate automatically captures every existing
+standard user folder under `%USERPROFILE%` (`Documents`, `Desktop`, `Pictures`,
+`Music`, `Videos`, `Downloads`), matching the user-account scope of macOS
+Migration Assistant. Pass `--dirs Documents,Desktop` (or absolute paths) to
+choose specific folders.
 
 ```
 Captured from Windows 11 (build 26200)
@@ -95,95 +113,98 @@ Wrote D:\backup.lmg (2.7 GiB from 4.1 GiB)
 Compressed to 66% of the original size.
 ```
 
-Folder names in `--dirs` are relative to `%USERPROFILE%`, so `Documents` means
-`C:\Users\you\Documents`. Absolute paths work too. The default is
-`Documents,Desktop`.
-
-Files locked by a running program are reported and skipped, not fatal:
+Files locked by a running program are reported and skipped, never fatal:
 
 ```
 3 file(s) could not be read:
   C:\Users\you\Documents\Outlook Files\archive.ost — The process cannot access the file...
 ```
 
-### On the new laptop — look before you leap
+### 2. Instant preview — inspect without extracting
+
+```powershell
+lemmigrate inspect --in D:\backup.lmg
+```
+
+Reads only the leading metadata headers (`manifest.json` and `apps/winget.json`)
+without decompressing user files:
+
+```
+Archive D:\backup.lmg (2.7 GiB)
+  source OS  Windows 11 (build 26200)
+  created    2026-12-08T05:38:47Z
+  schema     0.1.0
+
+Categories
+  apps       50 package(s)
+    Git.Git
+    Mozilla.Firefox
+    ... and 48 more
+  wi-fi      3 profile(s)
+  wallpaper  settings/wallpaper.png
+
+User folders (1842 file(s) total)
+  Desktop      14 file(s)
+  Documents    920 file(s)
+  Downloads    68 file(s)
+  Pictures     840 file(s)
+```
+
+### 3. On the new laptop — look before you leap (`--dry-run`)
 
 ```powershell
 lemmigrate restore --in D:\backup.lmg --dry-run
 ```
 
-```
-DRY RUN — nothing on this machine will be changed.
+A dry run extracts the archive to a temp directory and re-hashes every file
+against `manifest.json`, confirming the archive survived the trip without
+changing anything on the target machine.
 
-Archive captured from Windows 11 (build 26200)
-  created 2026-12-08T05:38:47Z
-  checksums   all 1846 file(s) verified
-
-Files into C:\Users\you
-  1842 to write, 0 already present
-  create    C:\Users\you\Documents\catatan.txt
-  ... and 1841 more
-
-Apps to install: 50
-  Git.Git
-  Mozilla.Firefox
-  ... and 48 more
-
-Wi-Fi profiles to import: 3
-  HomeNetwork
-  ...
-
-Wallpaper to install at C:\Users\you\Pictures\Lemmigrate\wallpaper.png
-```
-
-A dry run extracts the archive to a temp directory and re-hashes every file, so
-it tells you whether the archive survived the trip. It writes nothing to your
-machine.
-
-Then, for real:
+### 4. Restore for real (with single-prompt UAC elevation)
 
 ```powershell
-lemmigrate restore --in D:\backup.lmg
+lemmigrate restore --in D:\backup.lmg --elevate
 ```
 
-### Flags
+Passing `--elevate` requests Administrator authorization **once up front** via
+Windows UAC (just like macOS Migration Assistant), preventing per-installer UAC
+popups during `winget import`. If you run without `--elevate` in a standard
+terminal, Lemmigrate prints an advisory note, lets `winget` prompt as needed,
+and automatically falls back from `user=all` to `user=current` when importing
+Wi-Fi profiles.
+
+### CLI Summary
 
 ```
 capture --out <PATH> [--dirs <DIRS>] [--no-apps] [--no-wifi] [--no-wallpaper]
-restore --in <PATH> [--dry-run] [--to <DIR>] [--overwrite]
+inspect --in <PATH>
+restore --in <PATH> [--dry-run] [--to <DIR>] [--overwrite] [--elevate]
                     [--no-apps] [--no-wifi] [--no-wallpaper]
 ```
 
-`lemmigrate <command> --help` prints the full list.
+`lemmigrate <command> --help` prints the full option details.
 
 ---
 
 ## Safety
 
-**Existing files are never overwritten by default.** If the new laptop already
-has `Documents\notes.txt`, restore leaves it alone and says so. Pass
-`--overwrite` only when you mean it.
-
-**A corrupted archive is refused outright.** Every file is re-hashed against the
-manifest before anything is written. A truncated copy, a bad USB stick, or a
-file that is not a `.lmg` all fail with a clear error and change nothing.
-
-**Archive paths cannot escape the destination.** Every entry is validated, and
-an archive attempting `..` or an absolute path is rejected entirely rather than
-partially extracted.
-
-**Your Wi-Fi passwords are in the archive in plaintext.** That is how
-`netsh wlan export key=clear` works, and it is the only way to restore the
-networks without retyping them. A `.lmg` is as sensitive as a password file —
-do not email it or leave it on a shared drive. Use `--no-wifi` to leave them
-out.
+- **Existing files are never overwritten by default.** Restore skips files that
+  already exist on the new machine unless `--overwrite` is explicitly passed.
+- **A corrupted archive is refused outright.** Every extracted file is re-hashed
+  against `manifest.json` before anything is written to the destination.
+- **Archive paths cannot escape the destination.** Every entry is validated; an
+  archive attempting `..` or an absolute/drive-prefixed path is rejected whole.
+- **Your Wi-Fi passwords are in the archive in plaintext.** That is how
+  `netsh wlan export key=clear` works, and it is required to restore networks
+  without retyping keys. Treat a `.lmg` like a password file, or pass
+  `--no-wifi` to omit wireless profiles.
 
 ---
 
 ## Archive format
 
-A `.lmg` is a zstd-compressed tarball — nothing proprietary. If Lemmigrate ever
-fails you, Windows' own bundled `tar` opens it:
+A `.lmg` is a standard zstd-compressed tarball (`.tar.zst`). Windows' bundled
+`tar` opens it directly:
 
 ```powershell
 tar -tf backup.lmg          # list
@@ -195,28 +216,13 @@ backup.lmg
 ├── manifest.json            metadata + SHA-256 of every entry (always first)
 ├── apps/
 │   └── winget.json          output of `winget export`
-├── settings/
-│   ├── wallpaper.png        current desktop wallpaper
-│   └── wifi/*.xml           output of `netsh wlan export profile`
-└── files/                   the folders you selected
-    ├── Documents/...
-    └── Desktop/...
-```
-
-`manifest.json` is stored first so tools can describe an archive after reading a
-few kilobytes instead of decompressing all of it.
-
-```json
-{
-  "schema_version": "0.1.0",
-  "created_at": "2026-12-08T10:00:00Z",
-  "source_os": "Windows 11 (build 26200)",
-  "apps_included": true,
-  "wifi_included": true,
-  "files": [
-    { "relative_path": "files/Documents/notes.txt", "sha256": "..." }
-  ]
-}
+├── files/                   captured user folders
+│   ├── Documents/...
+│   ├── Desktop/...
+│   └── Pictures/...
+└── settings/
+    ├── wallpaper.png        current desktop wallpaper
+    └── wifi/*.xml           output of `netsh wlan export profile`
 ```
 
 ---
@@ -224,26 +230,26 @@ few kilobytes instead of decompressing all of it.
 ## Project layout
 
 ```
-crates/core/   engine: manifest, hashing, winget, wifi, wallpaper,
-               packaging, capture and restore orchestration
-crates/cli/    the `lemmigrate` binary: argument parsing and output
+crates/core/   engine: typed Error, manifest, hashing, winget, wifi, wallpaper,
+               elevation, packaging, inspection, capture and restore orchestration
+crates/cli/    the `lemmigrate` CLI library + binary: argument parsing and reports
+sandbox/       automated Windows Sandbox (.wsb) & VM clean-restore test harness
 ```
 
-All the logic lives in `crates/core`, which never calls
-`std::process::Command` directly — external tools go through a `CommandRunner`
-trait. That keeps command construction and output parsing unit-testable without
-a Windows host, and lets the planned GUI drive the same code paths as the CLI.
+All migration logic lives in `crates/core`, which exposes a structured `Error`
+enum (no `anyhow` in the library crate) and routes every external command
+through `CommandRunner`. Strict workspace lints (`missing_docs`,
+`unsafe_code = "forbid"`, `clippy::pedantic`, `clippy::perf`, and denying
+`unwrap`/`expect` in production code) guard the crate boundary for Phase 2's GUI.
 
 ## Roadmap
 
-- **v0.1** — CLI proof of concept *(current)*
-- **v0.2** — desktop GUI wizard (Tauri v2 + React)
-- **v0.3** — direct laptop-to-laptop transfer over LAN, no flash drive
-- **v1.0** — signed installer, CI, winget distribution
+- **v0.1** — Core engine, CLI (`capture`, `inspect`, `restore`), Sandbox harness *(current)*
+- **v0.2** — Desktop GUI wizard (Tauri v2 + React, macOS Migration Assistant UX)
+- **v0.3** — Direct laptop-to-laptop transfer over LAN (mDNS + PIN + TLS/Noise)
+- **v1.0** — Signed installer, CI/CD, `winget` distribution
 
-See [ROADMAP.md](ROADMAP.md) for detail, [SPEC.md](SPEC.md) for the Phase 1
-specification, and [TASK.md](TASK.md) for progress and the design decisions
-behind the current code.
+See [ROADMAP.md](ROADMAP.md), [SPEC.md](SPEC.md), and [TASK.md](TASK.md).
 
 ## License
 

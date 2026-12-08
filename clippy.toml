@@ -1,0 +1,5 @@
+# Clippy configuration (see Apollo Rust Best Practices, Ch. 2 & Ch. 4.2).
+# Production code denies `unwrap()` and `expect()`; unit and integration tests
+# may use them freely for concise setup and assertions.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

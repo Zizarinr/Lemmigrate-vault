@@ -12,14 +12,16 @@
 //!   [`manifest::normalize_archive_path`], so a hand-crafted `.lmg` cannot write
 //!   outside the destination directory.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
 use walkdir::WalkDir;
 
+use crate::error::{Error, Result, ResultExt as _};
 use crate::manifest::{self, MANIFEST_FILE_NAME, Manifest};
+use crate::winget;
 
 /// Extension of a Lemmigrate archive.
 pub const ARCHIVE_EXTENSION: &str = "lmg";
@@ -32,7 +34,7 @@ const COMPRESSION_LEVEL: i32 = 3;
 /// `zstd::Decoder` supplies its own `BufReader`.
 type ArchiveReader = tar::Archive<zstd::Decoder<'static, BufReader<File>>>;
 
-/// What [`pack`] put into an archive.
+/// What [`pack`] or [`pack_entries`] put into an archive.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PackSummary {
     /// Number of files written.
@@ -49,6 +51,11 @@ pub struct PackSummary {
 impl PackSummary {
     /// Compressed size as a fraction of the original, or `None` when nothing
     /// was packed.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "compression ratio is for human display; 52-bit f64 mantissa is ample"
+    )]
     pub fn compression_ratio(&self) -> Option<f64> {
         (self.uncompressed_bytes > 0)
             .then(|| self.archive_bytes as f64 / self.uncompressed_bytes as f64)
@@ -65,6 +72,8 @@ pub struct ArchiveEntry {
 }
 
 impl ArchiveEntry {
+    /// Creates a mapping from `source` on disk to `archive_path` inside the `.lmg`.
+    #[must_use]
     pub fn new(archive_path: impl Into<String>, source: impl Into<PathBuf>) -> Self {
         Self {
             archive_path: archive_path.into(),
@@ -78,6 +87,12 @@ impl ArchiveEntry {
 /// `staging_dir` must already contain a `manifest.json`: an archive without one
 /// cannot be restored, and producing one silently would only surface as a
 /// failure on the *new* machine.
+///
+/// # Errors
+///
+/// Returns [`Error::NotADirectory`] if `staging_dir` is not a directory,
+/// [`Error::MissingManifest`] if it lacks `manifest.json`, or an I/O error if
+/// writing or compressing the archive fails.
 pub fn pack(staging_dir: &Path, archive_path: &Path) -> Result<PackSummary> {
     run_pack(staging_dir, archive_path)
         .with_context(|| format!("failed to write archive `{}`", archive_path.display()))
@@ -85,13 +100,17 @@ pub fn pack(staging_dir: &Path, archive_path: &Path) -> Result<PackSummary> {
 
 fn run_pack(staging_dir: &Path, archive_path: &Path) -> Result<PackSummary> {
     if !staging_dir.is_dir() {
-        bail!("`{}` is not a directory", staging_dir.display());
+        return Err(Error::NotADirectory {
+            path: staging_dir.to_path_buf(),
+        });
     }
     if !staging_dir.join(MANIFEST_FILE_NAME).is_file() {
-        bail!(
-            "`{}` has no {MANIFEST_FILE_NAME}; refusing to build an unrestorable archive",
-            staging_dir.display()
-        );
+        return Err(Error::MissingManifest {
+            detail: format!(
+                "`{}` has no {MANIFEST_FILE_NAME}; refusing to build an unrestorable archive",
+                staging_dir.display()
+            ),
+        });
     }
 
     let contents = collect_entries(staging_dir)?;
@@ -105,6 +124,12 @@ fn run_pack(staging_dir: &Path, archive_path: &Path) -> Result<PackSummary> {
 /// the user's folders straight from their original locations: copying 100 GB of
 /// `Documents` into a staging directory first would double the free space a
 /// migration needs.
+///
+/// # Errors
+///
+/// Returns [`Error::MissingManifest`] if `entries` does not include
+/// `manifest.json`, or an I/O error if reading any source file or writing the
+/// archive fails.
 pub fn pack_entries(entries: Vec<ArchiveEntry>, archive_path: &Path) -> Result<PackSummary> {
     write_archive(entries, Vec::new(), archive_path)
         .with_context(|| format!("failed to write archive `{}`", archive_path.display()))
@@ -119,7 +144,11 @@ fn write_archive(
         .iter()
         .any(|entry| entry.archive_path == MANIFEST_FILE_NAME)
     {
-        bail!("refusing to build an unrestorable archive with no {MANIFEST_FILE_NAME}");
+        return Err(Error::MissingManifest {
+            detail: format!(
+                "refusing to build an unrestorable archive with no {MANIFEST_FILE_NAME}"
+            ),
+        });
     }
 
     // `manifest.json` leads, so it can be read without scanning the archive.
@@ -154,9 +183,7 @@ fn write_archive(
             })?;
 
         summary.files += 1;
-        summary.uncompressed_bytes += fs::metadata(&entry.source)
-            .map(|meta| meta.len())
-            .unwrap_or(0);
+        summary.uncompressed_bytes += fs::metadata(&entry.source).map_or(0, |meta| meta.len());
     }
 
     // Finish the tar trailer, then the zstd frame, then the file buffer. Each
@@ -165,6 +192,7 @@ fn write_archive(
     let writer = encoder.finish().context("failed to finalize compression")?;
     writer
         .into_inner()
+        .map_err(std::io::IntoInnerError::into_error)
         .context("failed to flush the archive to disk")?
         .sync_all()
         .context("failed to sync the archive to disk")?;
@@ -195,10 +223,13 @@ fn collect_entries(staging_dir: &Path) -> Result<StagingContents> {
             continue;
         }
 
-        let relative = entry
-            .path()
-            .strip_prefix(staging_dir)
-            .context("walked outside the staging directory")?;
+        let relative =
+            entry
+                .path()
+                .strip_prefix(staging_dir)
+                .map_err(|_| Error::UnsafeArchivePath {
+                    detail: "walked outside the staging directory".to_string(),
+                })?;
         let archive_name = manifest::normalize_archive_path(relative)?;
 
         if entry.file_type().is_file() {
@@ -215,6 +246,11 @@ fn collect_entries(staging_dir: &Path) -> Result<StagingContents> {
 ///
 /// Rejects the whole archive if any entry would escape `dest_dir`, rather than
 /// skipping the entry: a `.lmg` that tries is not one to trust in part.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsafeArchivePath`] if any entry escapes `dest_dir`, or an
+/// I/O error if `archive_path` is unreadable, truncated, or not a valid `.lmg`.
 pub fn unpack(archive_path: &Path, dest_dir: &Path) -> Result<Vec<String>> {
     run_unpack(archive_path, dest_dir)
         .with_context(|| format!("failed to extract archive `{}`", archive_path.display()))
@@ -258,7 +294,13 @@ fn run_unpack(archive_path: &Path, dest_dir: &Path) -> Result<Vec<String>> {
 /// Reads `manifest.json` out of an archive without extracting the rest.
 ///
 /// Cheap by design: [`pack`] stores the manifest first, so this stops reading
-/// as soon as it has it. This is what `restore --dry-run` is built on.
+/// as soon as it has it. Used by `lemmigrate inspect` and future GUI archive
+/// previews.
+///
+/// # Errors
+///
+/// Returns [`Error::MissingManifest`] if the archive contains no `manifest.json`,
+/// or an error if the archive or manifest JSON cannot be parsed or supported.
 pub fn read_manifest(archive_path: &Path) -> Result<Manifest> {
     run_read_manifest(archive_path).with_context(|| {
         format!(
@@ -295,10 +337,165 @@ fn run_read_manifest(archive_path: &Path) -> Result<Manifest> {
         return Manifest::from_json(&json);
     }
 
-    bail!("the archive contains no {MANIFEST_FILE_NAME}");
+    Err(Error::MissingManifest {
+        detail: format!("the archive contains no {MANIFEST_FILE_NAME}"),
+    })
+}
+
+/// Per-folder file count derived from an archive's `manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderSummary {
+    /// Top-level user folder name under `files/` (e.g. `"Documents"`).
+    pub name: String,
+    /// Number of files recorded under that folder.
+    pub file_count: usize,
+}
+
+/// Instant metadata overview of a `.lmg` archive produced without extracting
+/// user files to disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveSummary {
+    /// Size of the `.lmg` file on disk, in bytes.
+    pub archive_bytes: u64,
+    /// Parsed root `manifest.json`.
+    pub manifest: Manifest,
+    /// Package identifiers from `apps/winget.json`, when present near the archive head.
+    pub packages: Vec<String>,
+    /// Number of Wi-Fi profile XML entries recorded under `settings/wifi/`.
+    pub wifi_profile_count: usize,
+    /// Wallpaper archive path (e.g. `"settings/wallpaper.png"`), if present.
+    pub wallpaper_entry: Option<String>,
+    /// Total number of user files under `files/`.
+    pub user_file_count: usize,
+    /// Breakdown of user files grouped by top-level folder name.
+    pub folders: Vec<FolderSummary>,
+}
+
+/// Summarises a `.lmg` archive by streaming only its leading metadata headers
+/// (`manifest.json` and, when adjacent, `apps/winget.json`), stopping before
+/// the `files/` payload begins.
+///
+/// # Errors
+///
+/// Returns [`Error::MissingManifest`] if `manifest.json` is absent, or an error
+/// if `archive_path` cannot be opened or its manifest is invalid.
+pub fn inspect(archive_path: &Path) -> Result<ArchiveSummary> {
+    run_inspect(archive_path)
+        .with_context(|| format!("failed to inspect archive `{}`", archive_path.display()))
+}
+
+fn run_inspect(archive_path: &Path) -> Result<ArchiveSummary> {
+    let archive_bytes = fs::metadata(archive_path)
+        .with_context(|| format!("failed to stat `{}`", archive_path.display()))?
+        .len();
+
+    let mut archive = open_archive(archive_path)?;
+    let mut found_manifest: Option<Manifest> = None;
+    let mut packages: Vec<String> = Vec::new();
+
+    for entry in archive
+        .entries()
+        .context("failed to read archive entries")?
+    {
+        let mut entry = entry.context("failed to read an archive entry")?;
+        let Some(name) = entry
+            .path()
+            .ok()
+            .and_then(|path| manifest::normalize_archive_path(&path).ok())
+        else {
+            continue;
+        };
+
+        if name == MANIFEST_FILE_NAME {
+            let mut json = String::new();
+            entry
+                .read_to_string(&mut json)
+                .context("failed to read the manifest from the archive")?;
+            let parsed = Manifest::from_json(&json)?;
+            let expects_apps = parsed.apps_included;
+            found_manifest = Some(parsed);
+            if !expects_apps {
+                break;
+            }
+        } else if name == winget::ARCHIVE_PATH {
+            let mut json = String::new();
+            if entry.read_to_string(&mut json).is_ok()
+                && let Ok(export) = winget::parse_export(&json)
+            {
+                packages = export
+                    .package_ids()
+                    .into_iter()
+                    .map(ToString::to_string)
+                    .collect();
+            }
+            if found_manifest.is_some() {
+                break;
+            }
+        } else if found_manifest.is_some() && name.starts_with("files/") {
+            // Never stream through potentially huge user payloads during `inspect`.
+            break;
+        }
+    }
+
+    let manifest = found_manifest.ok_or_else(|| Error::MissingManifest {
+        detail: format!("the archive contains no {MANIFEST_FILE_NAME}"),
+    })?;
+
+    Ok(summarize_manifest(archive_bytes, manifest, packages))
+}
+
+fn summarize_manifest(
+    archive_bytes: u64,
+    manifest: Manifest,
+    packages: Vec<String>,
+) -> ArchiveSummary {
+    let mut folder_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut user_file_count = 0usize;
+    let mut wifi_profile_count = 0usize;
+    let mut wallpaper_entry = None;
+
+    for file in &manifest.files {
+        let path = file.relative_path.as_str();
+        if let Some(rest) = path.strip_prefix("files/") {
+            user_file_count += 1;
+            let folder = rest.split('/').next().unwrap_or("(root)");
+            *folder_map.entry(folder.to_string()).or_insert(0) += 1;
+        } else if path.starts_with("settings/wifi/")
+            && Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
+        {
+            wifi_profile_count += 1;
+        } else if matches!(
+            path,
+            "settings/wallpaper.jpg" | "settings/wallpaper.png" | "settings/wallpaper.bmp"
+        ) {
+            wallpaper_entry = Some(path.to_string());
+        }
+    }
+
+    let folders = folder_map
+        .into_iter()
+        .map(|(name, file_count)| FolderSummary { name, file_count })
+        .collect();
+
+    ArchiveSummary {
+        archive_bytes,
+        manifest,
+        packages,
+        wifi_profile_count,
+        wallpaper_entry,
+        user_file_count,
+        folders,
+    }
 }
 
 /// Lists the archive paths an archive holds, without extracting anything.
+///
+/// # Errors
+///
+/// Returns an error if `archive_path` cannot be opened or its tar stream is
+/// malformed.
 pub fn list_entries(archive_path: &Path) -> Result<Vec<String>> {
     let mut archive = open_archive(archive_path)?;
     let mut names = Vec::new();
@@ -341,9 +538,9 @@ mod tests {
 
     use tempfile::TempDir;
 
-    /// Renders the whole `anyhow` context chain, the way the CLI reports it.
-    fn chain(error: anyhow::Error) -> String {
-        format!("{error:#}")
+    /// Renders the whole error context chain, the way the CLI reports it.
+    fn chain(error: &Error) -> String {
+        error.display_chain()
     }
 
     /// Builds a staging directory shaped like SPEC.md §4, with a manifest whose
@@ -384,7 +581,7 @@ mod tests {
         assert_eq!(summary.files, 5);
         assert!(summary.uncompressed_bytes > 0);
         assert_eq!(summary.archive_bytes, fs::metadata(&archive).unwrap().len());
-        assert!(summary.skipped.is_empty());
+        assert_eq!(summary.skipped, [] as [String; 0]);
         assert!(summary.compression_ratio().is_some());
     }
 
@@ -473,13 +670,15 @@ mod tests {
         let manifest = Manifest::read_from(&restored.path().join(MANIFEST_FILE_NAME)).unwrap();
         let issues = manifest.verify_files(restored.path()).unwrap();
 
-        assert!(issues.is_empty(), "verification failed: {issues:?}");
+        assert_eq!(issues, [] as [manifest::VerificationIssue; 0]);
     }
 
     #[test]
     fn round_trips_a_file_larger_than_one_buffer() {
         let staging = staging();
-        let payload: Vec<u8> = (0..512 * 1024).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0_usize..512 * 1024)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         let source = manifest::resolve_under(staging.path(), "files/Documents/big.bin");
         fs::write(&source, &payload).unwrap();
 
@@ -507,12 +706,12 @@ mod tests {
             .unwrap(),
             payload
         );
-        assert!(
+        assert_eq!(
             Manifest::read_from(&restored.path().join(MANIFEST_FILE_NAME))
                 .unwrap()
                 .verify_files(restored.path())
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            [] as [manifest::VerificationIssue; 0]
         );
     }
 
@@ -529,6 +728,41 @@ mod tests {
         assert!(manifest.apps_included);
         assert!(manifest.wifi_included);
         assert_eq!(manifest.files.len(), 4);
+    }
+
+    #[test]
+    fn inspects_archive_summary_without_extracting_files() {
+        let staging = staging();
+        fs::write(
+            manifest::resolve_under(staging.path(), "apps/winget.json"),
+            r#"{"Sources":[{"Packages":[{"PackageIdentifier":"Git.Git"}]}]}"#,
+        )
+        .unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let archive = out.path().join("backup.lmg");
+        pack(staging.path(), &archive).unwrap();
+
+        let summary = inspect(&archive).unwrap();
+
+        assert!(summary.archive_bytes > 0);
+        assert_eq!(summary.manifest.source_os, "Windows 11");
+        assert_eq!(summary.packages, vec!["Git.Git"]);
+        assert_eq!(summary.wifi_profile_count, 1);
+        assert_eq!(summary.wallpaper_entry, None);
+        assert_eq!(summary.user_file_count, 2);
+        assert_eq!(
+            summary.folders,
+            vec![
+                FolderSummary {
+                    name: "Desktop".to_string(),
+                    file_count: 1,
+                },
+                FolderSummary {
+                    name: "Documents".to_string(),
+                    file_count: 1,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -593,17 +827,17 @@ mod tests {
         let staging = staging();
         let out = tempfile::tempdir().unwrap();
 
-        let error = chain(
-            pack_entries(
-                vec![ArchiveEntry::new(
-                    "apps/winget.json",
-                    manifest::resolve_under(staging.path(), "apps/winget.json"),
-                )],
-                &out.path().join("backup.lmg"),
-            )
-            .unwrap_err(),
-        );
+        let err = pack_entries(
+            vec![ArchiveEntry::new(
+                "apps/winget.json",
+                manifest::resolve_under(staging.path(), "apps/winget.json"),
+            )],
+            &out.path().join("backup.lmg"),
+        )
+        .unwrap_err();
 
+        assert!(matches!(err.root(), Error::MissingManifest { .. }));
+        let error = chain(&err);
         assert!(
             error.contains("unrestorable archive"),
             "unexpected error: {error}"
@@ -616,8 +850,10 @@ mod tests {
         fs::write(staging.path().join("stray.txt"), "no manifest here").unwrap();
         let out = tempfile::tempdir().unwrap();
 
-        let error = chain(pack(staging.path(), &out.path().join("backup.lmg")).unwrap_err());
+        let err = pack(staging.path(), &out.path().join("backup.lmg")).unwrap_err();
 
+        assert!(matches!(err.root(), Error::MissingManifest { .. }));
+        let error = chain(&err);
         assert!(
             error.contains("unrestorable archive"),
             "unexpected error: {error}"
@@ -630,8 +866,10 @@ mod tests {
         let not_a_dir = dir.path().join("file.txt");
         fs::write(&not_a_dir, "x").unwrap();
 
-        let error = chain(pack(&not_a_dir, &dir.path().join("backup.lmg")).unwrap_err());
+        let err = pack(&not_a_dir, &dir.path().join("backup.lmg")).unwrap_err();
 
+        assert!(matches!(err.root(), Error::NotADirectory { .. }));
+        let error = chain(&err);
         assert!(error.contains("is not a directory"), "unexpected: {error}");
     }
 
@@ -681,8 +919,10 @@ mod tests {
         let archive = hostile_archive(dir.path(), "../escaped.txt");
 
         let dest = dir.path().join("dest");
-        let error = chain(unpack(&archive, &dest).unwrap_err());
+        let err = unpack(&archive, &dest).unwrap_err();
 
+        assert!(matches!(err.root(), Error::UnsafeArchivePath { .. }));
+        let error = chain(&err);
         assert!(
             error.contains("escapes the destination"),
             "unexpected error: {error}"
@@ -698,7 +938,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let archive = hostile_archive(dir.path(), "files/../../escaped.txt");
 
-        let error = chain(unpack(&archive, &dir.path().join("dest")).unwrap_err());
+        let error = chain(&unpack(&archive, &dir.path().join("dest")).unwrap_err());
 
         assert!(
             error.contains("escapes the destination"),
@@ -712,7 +952,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let archive = hostile_archive(dir.path(), "C:\\Windows\\System32\\evil.dll");
 
-        let error = chain(unpack(&archive, &dir.path().join("dest")).unwrap_err());
+        let error = chain(&unpack(&archive, &dir.path().join("dest")).unwrap_err());
 
         assert!(
             error.contains("escapes the destination"),
@@ -789,7 +1029,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let archive = archive_without_a_manifest(dir.path());
 
-        let error = chain(read_manifest(&archive).unwrap_err());
+        let err = read_manifest(&archive).unwrap_err();
+        assert!(matches!(err.root(), Error::MissingManifest { .. }));
+        let error = chain(&err);
 
         assert!(
             error.contains("contains no manifest.json"),
