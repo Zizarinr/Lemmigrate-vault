@@ -1,4 +1,4 @@
-# LemmeGrate — Master Roadmap (MVP to Production)
+# Lemmigrate — Master Roadmap (MVP to Production)
 
 ## Phase 1: Core Engine & CLI PoC (v0.1)
 - Workspace Rust (`crates/core`, `crates/cli`).
@@ -27,5 +27,5 @@
 - **Code Signing:** Daftar program gratis untuk open-source (seperti **SignPath.io**) agar installer tidak diblokir Windows SmartScreen.
 - **Distribusi:**
   - Rilis di GitHub Releases.
-  - Submit manifest ke `microsoft/winget-pkgs` (biar bisa di-install lewat `winget install LemmeGrate`).
+  - Submit manifest ke `microsoft/winget-pkgs` (biar bisa di-install lewat `winget install Lemmigrate`).
 - **Dokumen Open-Source:** `README.md` (dengan demo GIF), `LICENSE` (MIT/Apache 2.0), `CONTRIBUTING.md`, dan Issue Templates.

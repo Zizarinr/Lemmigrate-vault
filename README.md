@@ -1,4 +1,4 @@
-# LemmeGrate
+# Lemmigrate
 
 Move a Windows machine to a new one: capture your installed apps, Wi-Fi
 profiles, wallpaper and chosen folders into a single `.lmg` archive, then
@@ -133,7 +133,7 @@ Wi-Fi profiles to import: 3
   HomeNetwork
   ...
 
-Wallpaper to install at C:\Users\you\Pictures\LemmeGrate\wallpaper.png
+Wallpaper to install at C:\Users\you\Pictures\Lemmigrate\wallpaper.png
 ```
 
 A dry run extracts the archive to a temp directory and re-hashes every file, so
@@ -182,7 +182,7 @@ out.
 
 ## Archive format
 
-A `.lmg` is a zstd-compressed tarball — nothing proprietary. If LemmeGrate ever
+A `.lmg` is a zstd-compressed tarball — nothing proprietary. If Lemmigrate ever
 fails you, Windows' own bundled `tar` opens it:
 
 ```powershell

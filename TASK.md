@@ -1,7 +1,15 @@
-# LemmeGrate — Progress Log
+# Lemmigrate — Progress Log
 
 Status as of **2026-12-08**. See [SPEC.md](SPEC.md) for the Phase 1 spec and
 [ROADMAP.md](ROADMAP.md) for the four-phase plan.
+
+> **Naming:** the project is **Lemmigrate**, spelled that way everywhere. It was
+> written "LemmeGrate" in the original SPEC and ROADMAP, while the crates,
+> library and binary were all `lemmigrate` from task 1 onward. The display name
+> was settled on 2026-12-08 to match the code. The only functional change was
+> the restore wallpaper folder, `Pictures/LemmeGrate` → `Pictures/Lemmigrate`;
+> everything else was prose. Nothing had shipped, so no archive or machine
+> depends on the old path.
 
 ---
 
@@ -171,7 +179,7 @@ guarding against the traversal tests passing for the wrong reason.
 
 | Deviation | Reason |
 |-----------|--------|
-| Workspace root is this directory, not a nested `lemmigrate/` | avoids a redundant `vibin_03_LemmeGrate/lemmigrate/` nesting |
+| Workspace root is this directory, not a nested `lemmigrate/` | avoids a redundant `<project folder>/lemmigrate/` nesting |
 | Extra module `timestamp.rs` | `created_at` needs RFC 3339 and §3 lists no date crate, so the epoch conversion is ~50 lines of our own |
 | Extra dependency `tempfile` | staging for generated artifacts and restore extraction, with RAII cleanup |
 | Extra modules `process.rs`, `scanner.rs`, `capture.rs`, `restore.rs`, `wallpaper.rs` | §7 names tasks, not modules; these are how the tasks decompose |

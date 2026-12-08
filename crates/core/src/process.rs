@@ -1,6 +1,6 @@
 //! Thin indirection over [`std::process::Command`].
 //!
-//! Every external tool LemmeGrate drives (`winget`, `netsh`) goes through
+//! Every external tool Lemmigrate drives (`winget`, `netsh`) goes through
 //! [`CommandRunner`]. Production code uses [`SystemRunner`]; tests swap in a
 //! fake so the command construction and output parsing can be verified without
 //! a real Windows host.

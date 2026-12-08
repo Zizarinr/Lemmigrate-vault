@@ -1,4 +1,4 @@
-//! Core engine for LemmeGrate — the declarative Windows migration tool.
+//! Core engine for Lemmigrate — the declarative Windows migration tool.
 //!
 //! Phase 1 scope (see SPEC.md §7):
 //!

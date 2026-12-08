@@ -1,6 +1,6 @@
 [package]
 name = "lemmigrate-core"
-description = "Core engine for LemmeGrate: manifest, hashing, scanning, packaging and restore execution."
+description = "Core engine for Lemmigrate: manifest, hashing, scanning, packaging and restore execution."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

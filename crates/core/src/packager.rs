@@ -21,7 +21,7 @@ use walkdir::WalkDir;
 
 use crate::manifest::{self, MANIFEST_FILE_NAME, Manifest};
 
-/// Extension of a LemmeGrate archive.
+/// Extension of a Lemmigrate archive.
 pub const ARCHIVE_EXTENSION: &str = "lmg";
 
 /// zstd level 3 — its default. Noticeably faster than the higher levels at a

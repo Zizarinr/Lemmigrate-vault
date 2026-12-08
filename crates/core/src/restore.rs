@@ -24,7 +24,7 @@ use crate::scanner::FILES_PREFIX;
 use crate::{wallpaper, wifi, winget};
 
 /// Where a restored wallpaper is installed, relative to the destination.
-const WALLPAPER_DIR: &str = "Pictures/LemmeGrate";
+const WALLPAPER_DIR: &str = "Pictures/Lemmigrate";
 
 /// What to restore and where.
 #[derive(Debug, Clone)]
@@ -761,7 +761,7 @@ mod tests {
             target
                 .path()
                 .join("Pictures")
-                .join("LemmeGrate")
+                .join("Lemmigrate")
                 .join("wallpaper.png")
         );
 

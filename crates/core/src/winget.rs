@@ -40,7 +40,7 @@ pub struct Source {
 
 /// Parsed `apps/winget.json`.
 ///
-/// Only the fields LemmeGrate needs are modelled; everything else in the file
+/// Only the fields Lemmigrate needs are modelled; everything else in the file
 /// (`$schema`, `CreationDate`, `SourceDetails`, ...) is ignored on read.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
