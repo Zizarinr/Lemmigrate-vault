@@ -1,0 +1,347 @@
+//! Walks the user folders a capture was asked for, hashing each file in place.
+//!
+//! Nothing is copied here. The scan produces the manifest entries *and* the
+//! archive entry list, so [`crate::packager::pack_entries`] can stream the
+//! originals straight into the `.lmg`.
+//!
+//! Unreadable files are reported, never fatal. On a live Windows desktop
+//! something is always locked — Outlook's `.ost`, a running VM disk, a
+//! half-synced OneDrive placeholder — and losing the whole capture to one of
+//! them would make the tool useless.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use walkdir::WalkDir;
+
+use crate::hasher;
+use crate::manifest::{self, Manifest};
+use crate::packager::ArchiveEntry;
+
+/// Top-level directory inside the archive that holds user files (SPEC.md §4).
+pub const FILES_PREFIX: &str = "files";
+
+/// A file that will go into the archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedFile {
+    /// Where it goes inside the archive, e.g. `files/Documents/notes.txt`.
+    pub archive_path: String,
+    /// Where it is now.
+    pub source: PathBuf,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// A file that could not be read, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedFile {
+    pub source: PathBuf,
+    pub reason: String,
+}
+
+/// The result of scanning one or more directories.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scan {
+    pub files: Vec<ScannedFile>,
+    pub skipped: Vec<SkippedFile>,
+}
+
+impl Scan {
+    /// Total size of the readable files found.
+    pub fn total_bytes(&self) -> u64 {
+        self.files.iter().map(|file| file.bytes).sum()
+    }
+
+    /// Records every scanned file in `manifest`.
+    pub fn record_in(&self, manifest: &mut Manifest) -> Result<()> {
+        for file in &self.files {
+            manifest.push_entry(&file.archive_path, &file.sha256)?;
+        }
+        Ok(())
+    }
+
+    /// The archive entries for [`crate::packager::pack_entries`].
+    pub fn archive_entries(&self) -> Vec<ArchiveEntry> {
+        self.files
+            .iter()
+            .map(|file| ArchiveEntry::new(&file.archive_path, &file.source))
+            .collect()
+    }
+
+    fn merge(&mut self, other: Scan) {
+        self.files.extend(other.files);
+        self.skipped.extend(other.skipped);
+    }
+}
+
+/// Scans several directories into one [`Scan`].
+///
+/// Each directory keeps its own name inside the archive, so
+/// `C:\Users\me\Documents` becomes `files/Documents/...`.
+pub fn scan_all(directories: &[PathBuf]) -> Result<Scan> {
+    let mut combined = Scan::default();
+
+    for directory in directories {
+        let name = directory
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .ok_or_else(|| anyhow::anyhow!("cannot derive a name for `{}`", directory.display()))?;
+
+        combined.merge(scan(directory, &format!("{FILES_PREFIX}/{name}"))?);
+    }
+
+    Ok(combined)
+}
+
+/// Hashes every file under `source`, mapping each to `<archive_prefix>/<rest>`.
+///
+/// A missing `source` is an error — it almost always means a mistyped
+/// `--dirs` — but an unreadable file *inside* it is only recorded as skipped.
+pub fn scan(source: &Path, archive_prefix: &str) -> Result<Scan> {
+    if !source.is_dir() {
+        bail!("`{}` is not a directory", source.display());
+    }
+
+    let mut scan = Scan::default();
+
+    for entry in WalkDir::new(source).min_depth(1).sort_by_file_name() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                // A directory we cannot list, usually an ACL we do not hold.
+                scan.skipped.push(SkippedFile {
+                    source: error.path().unwrap_or(source).to_path_buf(),
+                    reason: unreadable_reason(&error),
+                });
+                continue;
+            }
+        };
+
+        if !entry.file_type().is_file() {
+            // Directories are implied by their contents; symlinks and device
+            // nodes are not migratable as data.
+            if entry.file_type().is_symlink() {
+                scan.skipped.push(SkippedFile {
+                    source: entry.path().to_path_buf(),
+                    reason: "symbolic links are not migrated".to_string(),
+                });
+            }
+            continue;
+        }
+
+        let relative = entry
+            .path()
+            .strip_prefix(source)
+            .context("walked outside the scanned directory")?;
+        let archive_path =
+            manifest::normalize_archive_path(&Path::new(archive_prefix).join(relative))?;
+
+        let bytes = match fs::metadata(entry.path()) {
+            Ok(metadata) => metadata.len(),
+            Err(error) => {
+                scan.skipped.push(SkippedFile {
+                    source: entry.path().to_path_buf(),
+                    reason: error.to_string(),
+                });
+                continue;
+            }
+        };
+
+        match hasher::hash_file(entry.path()) {
+            Ok(sha256) => scan.files.push(ScannedFile {
+                archive_path,
+                source: entry.path().to_path_buf(),
+                sha256,
+                bytes,
+            }),
+            Err(error) => scan.skipped.push(SkippedFile {
+                source: entry.path().to_path_buf(),
+                // The root cause ("Access is denied") is what the user needs.
+                reason: root_cause(&error),
+            }),
+        }
+    }
+
+    Ok(scan)
+}
+
+fn unreadable_reason(error: &walkdir::Error) -> String {
+    error
+        .io_error()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| error.to_string())
+}
+
+fn root_cause(error: &anyhow::Error) -> String {
+    error.chain().last().map_or_else(
+        || error.to_string(),
+        |cause: &(dyn std::error::Error + 'static)| cause.to_string(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use tempfile::TempDir;
+
+    const NOTES_DIGEST: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    /// A `Documents`-shaped tree with a nested subfolder.
+    fn documents() -> TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Documents");
+
+        fs::create_dir_all(root.join("Kuliah")).unwrap();
+        fs::write(root.join("notes.txt"), b"abc").unwrap();
+        fs::write(root.join("Kuliah").join("skripsi.docx"), b"bab satu").unwrap();
+
+        dir
+    }
+
+    #[test]
+    fn hashes_every_file_without_copying_it() {
+        let dir = documents();
+        let source = dir.path().join("Documents");
+
+        let scan = scan(&source, "files/Documents").unwrap();
+
+        assert_eq!(scan.files.len(), 2);
+        assert!(scan.skipped.is_empty());
+
+        // Sources still point at the originals — nothing was duplicated.
+        assert!(
+            scan.files
+                .iter()
+                .all(|file| file.source.starts_with(&source))
+        );
+
+        let notes = scan
+            .files
+            .iter()
+            .find(|file| file.archive_path == "files/Documents/notes.txt")
+            .expect("notes.txt missing");
+        assert_eq!(notes.sha256, NOTES_DIGEST);
+        assert_eq!(notes.bytes, 3);
+    }
+
+    #[test]
+    fn maps_nested_paths_with_forward_slashes() {
+        let dir = documents();
+
+        let scan = scan(&dir.path().join("Documents"), "files/Documents").unwrap();
+        let mut paths: Vec<&str> = scan
+            .files
+            .iter()
+            .map(|file| file.archive_path.as_str())
+            .collect();
+        paths.sort_unstable();
+
+        assert_eq!(
+            paths,
+            vec![
+                "files/Documents/Kuliah/skripsi.docx",
+                "files/Documents/notes.txt"
+            ]
+        );
+    }
+
+    #[test]
+    fn totals_the_bytes_found() {
+        let dir = documents();
+
+        let scan = scan(&dir.path().join("Documents"), "files/Documents").unwrap();
+
+        assert_eq!(scan.total_bytes(), 3 + 8);
+    }
+
+    #[test]
+    fn rejects_a_missing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let error = scan(&dir.path().join("Absent"), "files/Absent")
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("is not a directory"), "unexpected: {error}");
+    }
+
+    #[test]
+    fn scans_several_directories_under_their_own_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Documents", "Desktop"] {
+            fs::create_dir_all(dir.path().join(name)).unwrap();
+            fs::write(dir.path().join(name).join("a.txt"), b"abc").unwrap();
+        }
+
+        let scan = scan_all(&[dir.path().join("Documents"), dir.path().join("Desktop")]).unwrap();
+
+        let mut paths: Vec<&str> = scan
+            .files
+            .iter()
+            .map(|file| file.archive_path.as_str())
+            .collect();
+        paths.sort_unstable();
+
+        assert_eq!(paths, vec!["files/Desktop/a.txt", "files/Documents/a.txt"]);
+    }
+
+    #[test]
+    fn records_itself_into_a_manifest() {
+        let dir = documents();
+        let scan = scan(&dir.path().join("Documents"), "files/Documents").unwrap();
+
+        let mut manifest = Manifest::new("Windows 11");
+        scan.record_in(&mut manifest).unwrap();
+
+        assert_eq!(manifest.files.len(), 2);
+        assert_eq!(
+            manifest.entry("files/Documents/notes.txt").unwrap().sha256,
+            NOTES_DIGEST
+        );
+    }
+
+    #[test]
+    fn produces_archive_entries_pointing_at_the_originals() {
+        let dir = documents();
+        let source = dir.path().join("Documents");
+        let scan = scan(&source, "files/Documents").unwrap();
+
+        let entries = scan.archive_entries();
+
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.archive_path == "files/Documents/notes.txt"
+                    && entry.source == source.join("notes.txt"))
+        );
+    }
+
+    #[test]
+    fn an_empty_directory_scans_to_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("Empty")).unwrap();
+
+        let scan = scan(&dir.path().join("Empty"), "files/Empty").unwrap();
+
+        assert!(scan.files.is_empty());
+        assert_eq!(scan.total_bytes(), 0);
+    }
+
+    #[test]
+    fn empty_subdirectories_are_not_reported_as_skipped() {
+        let dir = documents();
+        fs::create_dir(dir.path().join("Documents").join("Kosong")).unwrap();
+
+        let scan = scan(&dir.path().join("Documents"), "files/Documents").unwrap();
+
+        assert_eq!(scan.files.len(), 2);
+        assert!(
+            scan.skipped.is_empty(),
+            "unexpected skips: {:?}",
+            scan.skipped
+        );
+    }
+}

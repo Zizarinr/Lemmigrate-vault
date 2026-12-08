@@ -1,0 +1,831 @@
+//! Orchestrates `lemmigrate restore` (SPEC.md §6).
+//!
+//! Restore is split in two on purpose:
+//!
+//! 1. [`prepare`] extracts the archive to a temp directory and re-hashes every
+//!    file against the manifest. Nothing on the target machine is touched.
+//! 2. [`PreparedRestore::apply`] carries out the plan.
+//!
+//! `--dry-run` is simply step 1 without step 2, which means the plan a user
+//! reviews is the exact plan that would run — not a separate code path that can
+//! drift from it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use tempfile::TempDir;
+
+use crate::capture::StepStatus;
+use crate::manifest::{self, Manifest, VerificationIssue};
+use crate::packager;
+use crate::process::CommandRunner;
+use crate::scanner::FILES_PREFIX;
+use crate::{wallpaper, wifi, winget};
+
+/// Where a restored wallpaper is installed, relative to the destination.
+const WALLPAPER_DIR: &str = "Pictures/LemmeGrate";
+
+/// What to restore and where.
+#[derive(Debug, Clone)]
+pub struct RestoreOptions {
+    pub archive_path: PathBuf,
+    /// Root the archive's `files/` tree is written under, normally the user's
+    /// profile directory.
+    pub destination: PathBuf,
+    /// Replace files that already exist. Off by default: a migration must not
+    /// clobber work already done on the new machine.
+    pub overwrite: bool,
+    pub include_apps: bool,
+    pub include_wifi: bool,
+    pub include_wallpaper: bool,
+}
+
+/// What would happen to one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileAction {
+    /// Not present on the target; will be written.
+    Create,
+    /// Present and will be replaced, because `--overwrite` was given.
+    Overwrite,
+    /// Present and will be left alone.
+    SkipExisting,
+}
+
+/// One file in the plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedFile {
+    pub archive_path: String,
+    pub destination: PathBuf,
+    pub action: FileAction,
+}
+
+/// Everything a restore would do, before anything is done.
+#[derive(Debug, Clone)]
+pub struct RestorePlan {
+    pub manifest: Manifest,
+    pub files: Vec<PlannedFile>,
+    /// Package identifiers `winget import` would install.
+    pub packages: Vec<String>,
+    /// Names of the Wi-Fi profiles that would be imported.
+    pub wifi_profiles: Vec<String>,
+    /// Where the archive's wallpaper would be installed, if it has one.
+    pub wallpaper: Option<PathBuf>,
+    /// Files whose checksum did not match, or that are missing. A non-empty
+    /// list blocks [`PreparedRestore::apply`].
+    pub issues: Vec<VerificationIssue>,
+}
+
+impl RestorePlan {
+    /// Whether every file in the archive matched its recorded hash.
+    pub fn is_verified(&self) -> bool {
+        self.issues.is_empty()
+    }
+
+    pub fn files_to_write(&self) -> usize {
+        self.files
+            .iter()
+            .filter(|file| file.action != FileAction::SkipExisting)
+            .count()
+    }
+
+    pub fn files_to_skip(&self) -> usize {
+        self.files.len() - self.files_to_write()
+    }
+}
+
+/// What a restore actually did.
+#[derive(Debug, Clone)]
+pub struct RestoreReport {
+    pub files_written: usize,
+    pub files_skipped: usize,
+    pub bytes_written: u64,
+    pub apps: StepStatus,
+    pub wifi: StepStatus,
+    pub wallpaper: StepStatus,
+    /// Wi-Fi profiles that failed to import, with the reason. One bad profile
+    /// does not stop the others.
+    pub wifi_failures: Vec<String>,
+}
+
+/// An extracted, verified archive and the plan derived from it.
+///
+/// Holds the temp directory open: dropping this cleans up the extraction.
+pub struct PreparedRestore {
+    staging: TempDir,
+    plan: RestorePlan,
+}
+
+impl PreparedRestore {
+    pub fn plan(&self) -> &RestorePlan {
+        &self.plan
+    }
+
+    /// Where the archive was extracted.
+    pub fn staging_dir(&self) -> &Path {
+        self.staging.path()
+    }
+
+    /// Carries out the plan: files, then Wi-Fi, then apps.
+    ///
+    /// Files come first because they are the irreplaceable part; app installs
+    /// are the slowest and the most likely to need the network.
+    pub fn apply(
+        &self,
+        options: &RestoreOptions,
+        runner: &dyn CommandRunner,
+    ) -> Result<RestoreReport> {
+        if !self.plan.is_verified() {
+            bail!(
+                "refusing to restore: {} file(s) in the archive failed checksum verification",
+                self.plan.issues.len()
+            );
+        }
+
+        let (files_written, bytes_written) = self.restore_files()?;
+        let (wifi, wifi_failures) = self.restore_wifi(options, runner);
+
+        Ok(RestoreReport {
+            files_written,
+            files_skipped: self.plan.files_to_skip(),
+            bytes_written,
+            apps: self.restore_apps(options, runner),
+            wifi,
+            wallpaper: self.restore_wallpaper(options, runner),
+            wifi_failures,
+        })
+    }
+
+    /// Installs the archive's wallpaper and makes it current.
+    fn restore_wallpaper(
+        &self,
+        options: &RestoreOptions,
+        runner: &dyn CommandRunner,
+    ) -> StepStatus {
+        if !options.include_wallpaper {
+            return StepStatus::Disabled;
+        }
+
+        let (Some(source), Some(destination)) = (
+            wallpaper::find_in(self.staging.path()),
+            &self.plan.wallpaper,
+        ) else {
+            return StepStatus::Skipped("the archive has no wallpaper".to_string());
+        };
+
+        match wallpaper::import(runner, &source, destination) {
+            Ok(()) => StepStatus::Done(destination.display().to_string()),
+            Err(error) => StepStatus::Skipped(format!("{error:#}")),
+        }
+    }
+
+    fn restore_files(&self) -> Result<(usize, u64)> {
+        let mut written = 0;
+        let mut bytes = 0;
+
+        for file in &self.plan.files {
+            if file.action == FileAction::SkipExisting {
+                continue;
+            }
+
+            let source = manifest::resolve_under(self.staging.path(), &file.archive_path);
+            if let Some(parent) = file.destination.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create `{}`", parent.display()))?;
+            }
+
+            bytes += fs::copy(&source, &file.destination).with_context(|| {
+                format!(
+                    "failed to restore `{}` to `{}`",
+                    file.archive_path,
+                    file.destination.display()
+                )
+            })?;
+            written += 1;
+        }
+
+        Ok((written, bytes))
+    }
+
+    /// Imports each Wi-Fi profile, collecting failures instead of aborting.
+    fn restore_wifi(
+        &self,
+        options: &RestoreOptions,
+        runner: &dyn CommandRunner,
+    ) -> (StepStatus, Vec<String>) {
+        if !options.include_wifi {
+            return (StepStatus::Disabled, Vec::new());
+        }
+        if self.plan.wifi_profiles.is_empty() {
+            return (
+                StepStatus::Skipped("the archive has no Wi-Fi profiles".to_string()),
+                Vec::new(),
+            );
+        }
+
+        let folder = manifest::resolve_under(self.staging.path(), wifi::ARCHIVE_DIR);
+        let profiles = match wifi::profiles_in(&folder) {
+            Ok(profiles) => profiles,
+            Err(error) => return (StepStatus::Skipped(format!("{error:#}")), Vec::new()),
+        };
+
+        let mut imported = 0;
+        let mut failures = Vec::new();
+
+        for profile in &profiles {
+            match wifi::import_profile(runner, &profile.path) {
+                Ok(()) => imported += 1,
+                Err(error) => failures.push(format!("{}: {error:#}", profile.name)),
+            }
+        }
+
+        let status = if imported == 0 {
+            StepStatus::Skipped(format!("all {} profiles failed to import", profiles.len()))
+        } else {
+            StepStatus::Done(format!("{imported} of {} profiles", profiles.len()))
+        };
+
+        (status, failures)
+    }
+
+    fn restore_apps(&self, options: &RestoreOptions, runner: &dyn CommandRunner) -> StepStatus {
+        if !options.include_apps {
+            return StepStatus::Disabled;
+        }
+        if self.plan.packages.is_empty() {
+            return StepStatus::Skipped("the archive has no app list".to_string());
+        }
+        if !winget::is_available(runner) {
+            return StepStatus::Skipped("winget is not available on this machine".to_string());
+        }
+
+        let app_list = manifest::resolve_under(self.staging.path(), winget::ARCHIVE_PATH);
+        match winget::import(runner, &app_list) {
+            Ok(()) => StepStatus::Done(format!("{} packages requested", self.plan.packages.len())),
+            Err(error) => StepStatus::Skipped(format!("{error:#}")),
+        }
+    }
+}
+
+/// Extracts and verifies an archive, then works out what restoring it would do.
+///
+/// Touches nothing outside its own temp directory, so this is safe to call for
+/// `--dry-run`.
+pub fn prepare(options: &RestoreOptions) -> Result<PreparedRestore> {
+    let staging = tempfile::tempdir().context("failed to create an extraction directory")?;
+
+    packager::unpack(&options.archive_path, staging.path())?;
+
+    let manifest = Manifest::read_from(&staging.path().join(manifest::MANIFEST_FILE_NAME))?;
+    let issues = manifest.verify_files(staging.path())?;
+
+    let files = plan_files(&manifest, staging.path(), options)?;
+    let packages = plan_packages(&manifest, staging.path());
+    let wifi_profiles = plan_wifi(&manifest, staging.path());
+    let wallpaper = plan_wallpaper(staging.path(), options);
+
+    Ok(PreparedRestore {
+        staging,
+        plan: RestorePlan {
+            manifest,
+            files,
+            packages,
+            wifi_profiles,
+            wallpaper,
+            issues,
+        },
+    })
+}
+
+/// Where the archive's wallpaper would be installed.
+///
+/// Somewhere permanent under the destination, because Windows re-reads the file
+/// from this path on every sign-in.
+fn plan_wallpaper(staging: &Path, options: &RestoreOptions) -> Option<PathBuf> {
+    let source = wallpaper::find_in(staging)?;
+    let file_name = source.file_name()?.to_str()?;
+
+    Some(manifest::resolve_under(
+        &options.destination,
+        &format!("{WALLPAPER_DIR}/{file_name}"),
+    ))
+}
+
+/// Maps the archive's `files/` tree onto the destination.
+fn plan_files(
+    manifest: &Manifest,
+    staging: &Path,
+    options: &RestoreOptions,
+) -> Result<Vec<PlannedFile>> {
+    let prefix = format!("{FILES_PREFIX}/");
+    let mut planned = Vec::new();
+
+    for entry in &manifest.files {
+        let Some(relative) = entry.relative_path.strip_prefix(&prefix) else {
+            // `apps/` and `settings/` are handled by their own steps.
+            continue;
+        };
+
+        // The archive path was validated on extraction; re-anchor it here so a
+        // manifest entry cannot redirect the write either.
+        let relative = crate::manifest::normalize_archive_path(Path::new(relative))?;
+        let destination = manifest::resolve_under(&options.destination, &relative);
+
+        let action = if !destination.exists() {
+            FileAction::Create
+        } else if options.overwrite {
+            FileAction::Overwrite
+        } else {
+            FileAction::SkipExisting
+        };
+
+        // Only plan files the archive actually delivered.
+        if manifest::resolve_under(staging, &entry.relative_path).is_file() {
+            planned.push(PlannedFile {
+                archive_path: entry.relative_path.clone(),
+                destination,
+                action,
+            });
+        }
+    }
+
+    Ok(planned)
+}
+
+fn plan_packages(manifest: &Manifest, staging: &Path) -> Vec<String> {
+    if !manifest.apps_included {
+        return Vec::new();
+    }
+
+    winget::read_export(&manifest::resolve_under(staging, winget::ARCHIVE_PATH))
+        .map(|export| {
+            export
+                .package_ids()
+                .into_iter()
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn plan_wifi(manifest: &Manifest, staging: &Path) -> Vec<String> {
+    if !manifest.wifi_included {
+        return Vec::new();
+    }
+
+    wifi::profiles_in(&manifest::resolve_under(staging, wifi::ARCHIVE_DIR))
+        .map(|profiles| profiles.into_iter().map(|profile| profile.name).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::ffi::OsString;
+
+    use crate::capture::{self, CaptureOptions};
+    use crate::process::testing::FakeRunner;
+
+    use tempfile::TempDir;
+
+    const WINGET_EXPORT: &str = r#"{"Sources":[{"Packages":[
+        {"PackageIdentifier":"Mozilla.Firefox"},{"PackageIdentifier":"Git.Git"}]}]}"#;
+
+    const WIFI_OUTPUT: &str =
+        "Interface profile \"Home\" is saved in file \".\\Wi-Fi-Home.xml\"\r\n";
+
+    fn profile_xml(name: &str) -> String {
+        format!("<?xml version=\"1.0\"?>\n<WLANProfile><name>{name}</name></WLANProfile>")
+    }
+
+    fn folder_arg(arg: &OsString) -> PathBuf {
+        PathBuf::from(
+            arg.to_string_lossy()
+                .strip_prefix("folder=")
+                .expect("expected a folder= argument")
+                .to_string(),
+        )
+    }
+
+    /// Captures a real archive, so restore is always tested against something
+    /// capture actually produced rather than a hand-built fixture.
+    fn captured_archive() -> (TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let documents = home.path().join("Documents");
+        fs::create_dir_all(documents.join("Kuliah")).unwrap();
+        fs::write(documents.join("notes.txt"), b"abc").unwrap();
+        fs::write(documents.join("Kuliah").join("skripsi.docx"), b"bab satu").unwrap();
+
+        let archive = home.path().join("backup.lmg");
+        let runner = FakeRunner::new()
+            .ok("Microsoft Windows [Version 10.0.26200.7171]")
+            .ok("v1.29.279.0")
+            .ok_writing("", |args| {
+                let out = PathBuf::from(&args[2]);
+                fs::create_dir_all(out.parent().unwrap()).unwrap();
+                fs::write(out, WINGET_EXPORT).unwrap();
+            })
+            .ok_writing(WIFI_OUTPUT, |args| {
+                let folder = folder_arg(&args[4]);
+                fs::write(folder.join("Wi-Fi-Home.xml"), profile_xml("Home")).unwrap();
+            });
+
+        capture::run(
+            &CaptureOptions {
+                archive_path: archive.clone(),
+                directories: vec![documents],
+                include_apps: true,
+                include_wifi: true,
+                include_wallpaper: false,
+            },
+            &runner,
+        )
+        .unwrap();
+
+        (home, archive)
+    }
+
+    fn options(archive: &Path, destination: &Path) -> RestoreOptions {
+        RestoreOptions {
+            archive_path: archive.to_path_buf(),
+            destination: destination.to_path_buf(),
+            overwrite: false,
+            include_apps: true,
+            include_wifi: true,
+            include_wallpaper: false,
+        }
+    }
+
+    #[test]
+    fn plans_everything_an_archive_would_restore() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+
+        let prepared = prepare(&options(&archive, target.path())).unwrap();
+        let plan = prepared.plan();
+
+        assert!(plan.is_verified(), "issues: {:?}", plan.issues);
+        assert_eq!(plan.files.len(), 2);
+        assert_eq!(plan.files_to_write(), 2);
+        assert_eq!(plan.files_to_skip(), 0);
+        assert_eq!(plan.packages, vec!["Mozilla.Firefox", "Git.Git"]);
+        assert_eq!(plan.wifi_profiles, vec!["Home"]);
+        assert_eq!(plan.manifest.source_os, "Windows 11 (build 26200)");
+    }
+
+    #[test]
+    fn planning_maps_archive_paths_onto_the_destination() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+
+        let prepared = prepare(&options(&archive, target.path())).unwrap();
+
+        let notes = prepared
+            .plan()
+            .files
+            .iter()
+            .find(|file| file.archive_path == "files/Documents/notes.txt")
+            .expect("notes.txt not planned");
+
+        assert_eq!(
+            notes.destination,
+            target.path().join("Documents").join("notes.txt")
+        );
+        assert_eq!(notes.action, FileAction::Create);
+    }
+
+    #[test]
+    fn a_dry_run_touches_nothing() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+
+        let prepared = prepare(&options(&archive, target.path())).unwrap();
+
+        assert!(prepared.plan().files_to_write() > 0);
+        assert_eq!(
+            fs::read_dir(target.path()).unwrap().count(),
+            0,
+            "preparing a restore must not write to the destination"
+        );
+    }
+
+    #[test]
+    fn restores_files_apps_and_wifi() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let options = options(&archive, target.path());
+
+        let prepared = prepare(&options).unwrap();
+        // netsh add profile, winget --version, winget import.
+        let runner = FakeRunner::new().ok("").ok("v1.29.279.0").ok("");
+        let report = prepared.apply(&options, &runner).unwrap();
+
+        assert_eq!(report.files_written, 2);
+        assert_eq!(report.files_skipped, 0);
+        assert_eq!(report.bytes_written, 3 + 8);
+        assert!(report.wifi_failures.is_empty());
+        assert_eq!(report.wifi, StepStatus::Done("1 of 1 profiles".to_string()));
+        assert_eq!(
+            report.apps,
+            StepStatus::Done("2 packages requested".to_string())
+        );
+
+        assert_eq!(
+            fs::read_to_string(target.path().join("Documents/notes.txt")).unwrap(),
+            "abc"
+        );
+        assert_eq!(
+            fs::read_to_string(target.path().join("Documents/Kuliah/skripsi.docx")).unwrap(),
+            "bab satu"
+        );
+    }
+
+    #[test]
+    fn existing_files_are_left_alone_by_default() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        fs::create_dir_all(target.path().join("Documents")).unwrap();
+        fs::write(
+            target.path().join("Documents/notes.txt"),
+            b"pekerjaan di laptop baru",
+        )
+        .unwrap();
+
+        let options = options(&archive, target.path());
+        let prepared = prepare(&options).unwrap();
+
+        assert_eq!(prepared.plan().files_to_write(), 1);
+        assert_eq!(prepared.plan().files_to_skip(), 1);
+
+        let report = prepared.apply(&options, &FakeRunner::new()).unwrap();
+
+        assert_eq!(report.files_written, 1);
+        assert_eq!(report.files_skipped, 1);
+        assert_eq!(
+            fs::read_to_string(target.path().join("Documents/notes.txt")).unwrap(),
+            "pekerjaan di laptop baru",
+            "an existing file must not be clobbered"
+        );
+    }
+
+    #[test]
+    fn overwrite_replaces_existing_files() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        fs::create_dir_all(target.path().join("Documents")).unwrap();
+        fs::write(target.path().join("Documents/notes.txt"), b"lama").unwrap();
+
+        let mut options = options(&archive, target.path());
+        options.overwrite = true;
+
+        let prepared = prepare(&options).unwrap();
+        assert_eq!(prepared.plan().files_to_write(), 2);
+        assert_eq!(
+            prepared
+                .plan()
+                .files
+                .iter()
+                .filter(|file| file.action == FileAction::Overwrite)
+                .count(),
+            1
+        );
+
+        prepared.apply(&options, &FakeRunner::new()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(target.path().join("Documents/notes.txt")).unwrap(),
+            "abc"
+        );
+    }
+
+    #[test]
+    fn a_tampered_archive_is_reported_and_blocks_apply() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let options = options(&archive, target.path());
+
+        let prepared = prepare(&options).unwrap();
+
+        // Corrupt the extracted copy, as a bad USB stick would.
+        fs::write(
+            prepared.staging_dir().join("files/Documents/notes.txt"),
+            b"rusak",
+        )
+        .unwrap();
+
+        // Re-plan against the damaged extraction.
+        let manifest = prepared.plan().manifest.clone();
+        let issues = manifest.verify_files(prepared.staging_dir()).unwrap();
+        assert_eq!(issues.len(), 1);
+
+        let damaged = PreparedRestore {
+            staging: prepared.staging,
+            plan: RestorePlan {
+                issues,
+                ..prepared.plan
+            },
+        };
+
+        assert!(!damaged.plan().is_verified());
+        let error = damaged
+            .apply(&options, &FakeRunner::new())
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("failed checksum verification"),
+            "got: {error}"
+        );
+        assert_eq!(
+            fs::read_dir(target.path()).unwrap().count(),
+            0,
+            "a failed verification must not write anything"
+        );
+    }
+
+    #[test]
+    fn disabled_steps_are_not_attempted() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let mut options = options(&archive, target.path());
+        options.include_apps = false;
+        options.include_wifi = false;
+
+        let prepared = prepare(&options).unwrap();
+        let runner = FakeRunner::new();
+        let report = prepared.apply(&options, &runner).unwrap();
+
+        assert_eq!(report.apps, StepStatus::Disabled);
+        assert_eq!(report.wifi, StepStatus::Disabled);
+        assert!(runner.calls().is_empty(), "no external command should run");
+        assert_eq!(report.files_written, 2, "files are still restored");
+    }
+
+    #[test]
+    fn one_bad_wifi_profile_does_not_stop_the_rest() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let options = options(&archive, target.path());
+
+        let prepared = prepare(&options).unwrap();
+        // The single netsh import fails; winget still runs afterwards.
+        let runner = FakeRunner::new()
+            .fail(1, "The profile is not valid.")
+            .ok("v1.29.279.0")
+            .ok("");
+        let report = prepared.apply(&options, &runner).unwrap();
+
+        assert_eq!(report.wifi_failures.len(), 1);
+        assert!(report.wifi_failures[0].starts_with("Home:"));
+        assert!(matches!(report.wifi, StepStatus::Skipped(_)));
+
+        // Files and apps were unaffected by the Wi-Fi failure.
+        assert_eq!(report.files_written, 2);
+        assert!(report.apps.is_done());
+    }
+
+    #[test]
+    fn restore_survives_a_machine_without_winget() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let options = options(&archive, target.path());
+
+        let prepared = prepare(&options).unwrap();
+        let runner = FakeRunner::new()
+            .ok("") // netsh add profile
+            .fail(9009, "'winget' is not recognized");
+        let report = prepared.apply(&options, &runner).unwrap();
+
+        assert!(matches!(report.apps, StepStatus::Skipped(_)));
+        assert!(report.apps.detail().contains("not available"));
+        assert_eq!(report.files_written, 2, "files still restored");
+    }
+
+    const PNG: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    /// Captures an archive that also carries a wallpaper.
+    fn archive_with_wallpaper() -> (TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let documents = home.path().join("Documents");
+        fs::create_dir_all(&documents).unwrap();
+        fs::write(documents.join("notes.txt"), b"abc").unwrap();
+
+        let paper = home.path().join("current.png");
+        fs::write(&paper, PNG).unwrap();
+
+        let archive = home.path().join("backup.lmg");
+        let paper_for_reg = paper.clone();
+        let runner = FakeRunner::new()
+            .ok("Microsoft Windows [Version 10.0.26200.7171]")
+            .ok_writing(
+                &format!("    WallPaper    REG_SZ    {}\r\n", paper_for_reg.display()),
+                |_| {},
+            );
+
+        capture::run(
+            &CaptureOptions {
+                archive_path: archive.clone(),
+                directories: vec![documents],
+                include_apps: false,
+                include_wifi: false,
+                include_wallpaper: true,
+            },
+            &runner,
+        )
+        .unwrap();
+
+        (home, archive)
+    }
+
+    #[test]
+    fn plans_and_restores_the_wallpaper() {
+        let (_home, archive) = archive_with_wallpaper();
+        let target = tempfile::tempdir().unwrap();
+
+        let mut options = options(&archive, target.path());
+        options.include_apps = false;
+        options.include_wifi = false;
+        options.include_wallpaper = true;
+
+        let prepared = prepare(&options).unwrap();
+
+        // Planned somewhere permanent under the destination, not a temp dir.
+        let planned = prepared
+            .plan()
+            .wallpaper
+            .clone()
+            .expect("no wallpaper planned");
+        assert_eq!(
+            planned,
+            target
+                .path()
+                .join("Pictures")
+                .join("LemmeGrate")
+                .join("wallpaper.png")
+        );
+
+        // `reg add`, then the rundll32 refresh.
+        let runner = FakeRunner::new().ok("").ok("");
+        let report = prepared.apply(&options, &runner).unwrap();
+
+        assert!(report.wallpaper.is_done());
+        assert_eq!(fs::read(&planned).unwrap(), PNG);
+        assert!(
+            runner.command_lines()[0].contains("/v WallPaper"),
+            "unexpected: {:?}",
+            runner.command_lines()
+        );
+    }
+
+    #[test]
+    fn an_archive_without_a_wallpaper_plans_none() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let mut options = options(&archive, target.path());
+        options.include_wallpaper = true;
+
+        let prepared = prepare(&options).unwrap();
+
+        assert_eq!(prepared.plan().wallpaper, None);
+        assert_eq!(
+            prepared
+                .apply(&options, &FakeRunner::new().ok("").ok("v1").ok(""))
+                .unwrap()
+                .wallpaper,
+            StepStatus::Skipped("the archive has no wallpaper".to_string())
+        );
+    }
+
+    #[test]
+    fn wallpaper_can_be_declined_on_restore() {
+        let (_home, archive) = archive_with_wallpaper();
+        let target = tempfile::tempdir().unwrap();
+
+        let mut options = options(&archive, target.path());
+        options.include_apps = false;
+        options.include_wifi = false;
+        options.include_wallpaper = false;
+
+        let prepared = prepare(&options).unwrap();
+        let runner = FakeRunner::new();
+        let report = prepared.apply(&options, &runner).unwrap();
+
+        assert_eq!(report.wallpaper, StepStatus::Disabled);
+        assert!(
+            runner.calls().is_empty(),
+            "the registry must not be touched: {:?}",
+            runner.command_lines()
+        );
+        assert!(!target.path().join("Pictures").exists());
+    }
+
+    #[test]
+    fn rejects_a_file_that_is_not_an_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("backup.lmg");
+        fs::write(&fake, "bukan arsip").unwrap();
+
+        assert!(prepare(&options(&fake, dir.path())).is_err());
+    }
+}

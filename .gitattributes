@@ -1,0 +1,12 @@
+# Normalize line endings in the repository to LF, check out native.
+# Keeps `cargo fmt --check` from disagreeing between a Windows dev machine and
+# Linux CI (ROADMAP phase 4).
+* text=auto
+
+*.rs   text diff=rust
+*.toml text
+*.md   text
+*.lock text
+
+# Archives are binary.
+*.lmg binary

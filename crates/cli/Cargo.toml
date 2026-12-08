@@ -1,0 +1,19 @@
+[package]
+name = "lemmigrate-cli"
+description = "Command line interface for LemmeGrate."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "lemmigrate"
+path = "src/main.rs"
+
+[dependencies]
+lemmigrate-core = { path = "../core" }
+anyhow.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
