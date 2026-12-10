@@ -17,10 +17,12 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::error::{Error, Result, ResultExt as _};
 use crate::manifest::{self, MANIFEST_FILE_NAME, Manifest};
+use crate::progress::{CancelToken, NoopProgress, ProgressEvent, ProgressPhase, ProgressSink};
 use crate::winget;
 
 /// Extension of a Lemmigrate archive.
@@ -35,7 +37,7 @@ const COMPRESSION_LEVEL: i32 = 3;
 type ArchiveReader = tar::Archive<zstd::Decoder<'static, BufReader<File>>>;
 
 /// What [`pack`] or [`pack_entries`] put into an archive.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PackSummary {
     /// Number of files written.
     pub files: usize,
@@ -63,7 +65,7 @@ impl PackSummary {
 }
 
 /// A file bound for the archive: where it lives now, and its path inside.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveEntry {
     /// `/`-separated path inside the archive.
     pub archive_path: String,
@@ -94,11 +96,44 @@ impl ArchiveEntry {
 /// [`Error::MissingManifest`] if it lacks `manifest.json`, or an I/O error if
 /// writing or compressing the archive fails.
 pub fn pack(staging_dir: &Path, archive_path: &Path) -> Result<PackSummary> {
-    run_pack(staging_dir, archive_path)
-        .with_context(|| format!("failed to write archive `{}`", archive_path.display()))
+    pack_with_progress(
+        staging_dir,
+        archive_path,
+        &NoopProgress,
+        &CancelToken::new(),
+    )
 }
 
-fn run_pack(staging_dir: &Path, archive_path: &Path) -> Result<PackSummary> {
+/// Compresses everything under `staging_dir` into `archive_path`, emitting
+/// [`ProgressPhase::PackingArchive`] events and removing any partial `.lmg` if
+/// cancelled or interrupted.
+///
+/// # Errors
+///
+/// Returns [`Error::Cancelled`] if `cancel` is triggered,
+/// [`Error::NotADirectory`] if `staging_dir` is not a directory,
+/// [`Error::MissingManifest`] if `manifest.json` is missing, or an I/O error.
+pub fn pack_with_progress(
+    staging_dir: &Path,
+    archive_path: &Path,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<PackSummary> {
+    match run_pack(staging_dir, archive_path, sink, cancel) {
+        Err(err) if err.is_cancelled() => Err(err),
+        other => {
+            other.with_context(|| format!("failed to write archive `{}`", archive_path.display()))
+        }
+    }
+}
+
+fn run_pack(
+    staging_dir: &Path,
+    archive_path: &Path,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<PackSummary> {
+    cancel.check()?;
     if !staging_dir.is_dir() {
         return Err(Error::NotADirectory {
             path: staging_dir.to_path_buf(),
@@ -113,9 +148,9 @@ fn run_pack(staging_dir: &Path, archive_path: &Path) -> Result<PackSummary> {
         });
     }
 
-    let contents = collect_entries(staging_dir)?;
+    let contents = collect_entries(staging_dir, cancel)?;
 
-    write_archive(contents.files, contents.skipped, archive_path)
+    write_archive(contents.files, contents.skipped, archive_path, sink, cancel)
 }
 
 /// Compresses an explicit list of files into `archive_path`.
@@ -131,15 +166,39 @@ fn run_pack(staging_dir: &Path, archive_path: &Path) -> Result<PackSummary> {
 /// `manifest.json`, or an I/O error if reading any source file or writing the
 /// archive fails.
 pub fn pack_entries(entries: Vec<ArchiveEntry>, archive_path: &Path) -> Result<PackSummary> {
-    write_archive(entries, Vec::new(), archive_path)
-        .with_context(|| format!("failed to write archive `{}`", archive_path.display()))
+    pack_entries_with_progress(entries, archive_path, &NoopProgress, &CancelToken::new())
+}
+
+/// Compresses an explicit list of files into `archive_path` with real-time
+/// [`ProgressPhase::PackingArchive`] events and safe partial-file cleanup on
+/// cancellation or error.
+///
+/// # Errors
+///
+/// Returns [`Error::Cancelled`] if `cancel` is triggered,
+/// [`Error::MissingManifest`] if `entries` lacks `manifest.json`, or an I/O error.
+pub fn pack_entries_with_progress(
+    entries: Vec<ArchiveEntry>,
+    archive_path: &Path,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<PackSummary> {
+    match write_archive(entries, Vec::new(), archive_path, sink, cancel) {
+        Err(err) if err.is_cancelled() => Err(err),
+        other => {
+            other.with_context(|| format!("failed to write archive `{}`", archive_path.display()))
+        }
+    }
 }
 
 fn write_archive(
     mut entries: Vec<ArchiveEntry>,
     skipped: Vec<String>,
     archive_path: &Path,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
 ) -> Result<PackSummary> {
+    cancel.check()?;
     if !entries
         .iter()
         .any(|entry| entry.archive_path == MANIFEST_FILE_NAME)
@@ -164,6 +223,32 @@ fn write_archive(
             .with_context(|| format!("failed to create `{}`", parent.display()))?;
     }
 
+    let result = write_archive_stream(&entries, skipped, archive_path, sink, cancel);
+    if result.is_err() {
+        // Never leave a half-written or cancelled `.lmg` on disk.
+        let _ = fs::remove_file(archive_path);
+    }
+    result
+}
+
+fn write_archive_stream(
+    entries: &[ArchiveEntry],
+    skipped: Vec<String>,
+    archive_path: &Path,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<PackSummary> {
+    let sizes: Vec<u64> = entries
+        .iter()
+        .map(|entry| fs::metadata(&entry.source).map_or(0, |meta| meta.len()))
+        .collect();
+    let total_items = entries.len();
+    let total_bytes: u64 = sizes.iter().sum();
+
+    sink.on_progress(
+        &ProgressEvent::phase(ProgressPhase::PackingArchive).with_totals(total_items, total_bytes),
+    );
+
     let file = File::create(archive_path)
         .with_context(|| format!("failed to create `{}`", archive_path.display()))?;
     let encoder = zstd::Encoder::new(BufWriter::new(file), COMPRESSION_LEVEL)
@@ -175,7 +260,8 @@ fn write_archive(
         ..PackSummary::default()
     };
 
-    for entry in &entries {
+    for (entry, &entry_bytes) in entries.iter().zip(&sizes) {
+        cancel.check()?;
         builder
             .append_path_with_name(&entry.source, &entry.archive_path)
             .with_context(|| {
@@ -183,8 +269,17 @@ fn write_archive(
             })?;
 
         summary.files += 1;
-        summary.uncompressed_bytes += fs::metadata(&entry.source).map_or(0, |meta| meta.len());
+        summary.uncompressed_bytes += entry_bytes;
+
+        sink.on_progress(
+            &ProgressEvent::phase(ProgressPhase::PackingArchive)
+                .with_totals(total_items, total_bytes)
+                .with_done(summary.files, summary.uncompressed_bytes)
+                .with_item(&entry.archive_path),
+        );
     }
+
+    cancel.check()?;
 
     // Finish the tar trailer, then the zstd frame, then the file buffer. Each
     // layer must be closed explicitly or the archive is silently truncated.
@@ -211,11 +306,12 @@ struct StagingContents {
     skipped: Vec<String>,
 }
 
-fn collect_entries(staging_dir: &Path) -> Result<StagingContents> {
+fn collect_entries(staging_dir: &Path, cancel: &CancelToken) -> Result<StagingContents> {
     let mut files = Vec::new();
     let mut skipped = Vec::new();
 
     for entry in WalkDir::new(staging_dir).min_depth(1).sort_by_file_name() {
+        cancel.check()?;
         let entry = entry.with_context(|| format!("failed to walk `{}`", staging_dir.display()))?;
 
         if entry.file_type().is_dir() {
@@ -252,22 +348,53 @@ fn collect_entries(staging_dir: &Path) -> Result<StagingContents> {
 /// Returns [`Error::UnsafeArchivePath`] if any entry escapes `dest_dir`, or an
 /// I/O error if `archive_path` is unreadable, truncated, or not a valid `.lmg`.
 pub fn unpack(archive_path: &Path, dest_dir: &Path) -> Result<Vec<String>> {
-    run_unpack(archive_path, dest_dir)
-        .with_context(|| format!("failed to extract archive `{}`", archive_path.display()))
+    unpack_with_progress(archive_path, dest_dir, &NoopProgress, &CancelToken::new())
 }
 
-fn run_unpack(archive_path: &Path, dest_dir: &Path) -> Result<Vec<String>> {
+/// Extracts `archive_path` into `dest_dir` while streaming
+/// [`ProgressPhase::ExtractingArchive`] events and checking cooperative `cancel`.
+///
+/// # Errors
+///
+/// Returns [`Error::Cancelled`] if `cancel` is triggered,
+/// [`Error::UnsafeArchivePath`] if any entry escapes `dest_dir`, or an I/O error.
+pub fn unpack_with_progress(
+    archive_path: &Path,
+    dest_dir: &Path,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<Vec<String>> {
+    match run_unpack(archive_path, dest_dir, sink, cancel) {
+        Err(err) if err.is_cancelled() => Err(err),
+        other => {
+            other.with_context(|| format!("failed to extract archive `{}`", archive_path.display()))
+        }
+    }
+}
+
+fn run_unpack(
+    archive_path: &Path,
+    dest_dir: &Path,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<Vec<String>> {
+    cancel.check()?;
     fs::create_dir_all(dest_dir)
         .with_context(|| format!("failed to create `{}`", dest_dir.display()))?;
 
+    sink.on_progress(&ProgressEvent::phase(ProgressPhase::ExtractingArchive));
+
     let mut archive = open_archive(archive_path)?;
     let mut written = Vec::new();
+    let mut bytes_unpacked = 0u64;
 
     for entry in archive
         .entries()
         .context("failed to read archive entries")?
     {
+        cancel.check()?;
         let mut entry = entry.context("failed to read an archive entry")?;
+        let entry_size = entry.header().size().unwrap_or(0);
 
         let raw = entry
             .path()
@@ -285,7 +412,13 @@ fn run_unpack(archive_path: &Path, dest_dir: &Path) -> Result<Vec<String>> {
             .unpack(&destination)
             .with_context(|| format!("failed to extract `{archive_name}`"))?;
 
-        written.push(archive_name);
+        bytes_unpacked += entry_size;
+        written.push(archive_name.clone());
+        sink.on_progress(
+            &ProgressEvent::phase(ProgressPhase::ExtractingArchive)
+                .with_done(written.len(), bytes_unpacked)
+                .with_item(archive_name),
+        );
     }
 
     Ok(written)
@@ -343,7 +476,7 @@ fn run_read_manifest(archive_path: &Path) -> Result<Manifest> {
 }
 
 /// Per-folder file count derived from an archive's `manifest.json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderSummary {
     /// Top-level user folder name under `files/` (e.g. `"Documents"`).
     pub name: String,
@@ -353,7 +486,7 @@ pub struct FolderSummary {
 
 /// Instant metadata overview of a `.lmg` archive produced without extracting
 /// user files to disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveSummary {
     /// Size of the `.lmg` file on disk, in bytes.
     pub archive_bytes: u64,
@@ -1061,5 +1194,31 @@ mod tests {
         pack(staging.path(), &archive).unwrap();
 
         assert!(archive.is_file());
+    }
+
+    #[test]
+    fn cancelling_mid_pack_removes_partial_archive_file() {
+        let staging = staging();
+        let out = tempfile::tempdir().unwrap();
+        let archive = out.path().join("cancelled.lmg");
+
+        let token = CancelToken::new();
+        let err = pack_with_progress(
+            staging.path(),
+            &archive,
+            &|event: &ProgressEvent| {
+                if event.items_done == 1 {
+                    token.cancel();
+                }
+            },
+            &token,
+        )
+        .unwrap_err();
+
+        assert!(err.is_cancelled());
+        assert!(
+            !archive.exists(),
+            "partial .lmg file should have been cleaned up on cancellation"
+        );
     }
 }

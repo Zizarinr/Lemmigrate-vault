@@ -18,7 +18,9 @@ verified dry-run and single-prompt UAC elevation support.
 ├── clippy.toml             # Denies unwrap/expect in production, allows in tests
 ├── crates/
 │   ├── core/               # Core library (`lemmigrate_core`) — zero `anyhow`
-│   │   ├── error.rs        # Typed `Error` enum + `std::error::Error` chain
+│   │   ├── error.rs        # Typed `Error` enum + serializable `ErrorInfo`
+│   │   ├── progress.rs     # `ProgressEvent`, `ProgressSink`, `CancelToken`
+│   │   ├── estimate.rs     # Pre-capture machine discovery & metadata sizing
 │   │   ├── manifest.rs     # manifest.json schema, verification, path safety
 │   │   ├── hasher.rs       # Streaming 64 KiB SHA-256
 │   │   ├── timestamp.rs    # RFC 3339 UTC, Howard Hinnant `civil_from_days`
@@ -85,6 +87,11 @@ files in milliseconds and stops before the `files/` payload begins.
 ```
 
 ## 6. CLI Interface
+
+### `lemmigrate estimate [--dirs <DIRS>]`
+- Sizes candidate user folders via filesystem metadata (`stat`, no SHA-256 read)
+  and probes `winget`, saved Wi-Fi profile names (`netsh wlan show profiles`, no
+  plaintext keys exported), and current desktop wallpaper size.
 
 ### `lemmigrate capture --out <path.lmg> [--dirs <DIRS>]`
 - `--out <PATH>`: Destination archive (`.lmg` appended when no extension given).

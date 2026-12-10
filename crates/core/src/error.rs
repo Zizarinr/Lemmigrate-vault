@@ -3,15 +3,30 @@
 //! Following library error-handling best practices, `lemmigrate-core` exposes a
 //! structured [`Error`] enum implementing [`std::error::Error`] rather than an
 //! erased `anyhow::Error`. Binary frontends (such as `lemmigrate-cli`) can still
-//! propagate [`Result<T>`] seamlessly into `anyhow::Result`, while structured
-//! callers (such as the planned Tauri wizard) can inspect [`Error::root`] to
-//! react to specific failure modes.
+//! propagate [`Result<T>`] seamlessly into `anyhow::Result`, while graphical
+//! frontends (such as the Tauri wizard) can inspect [`Error::root`] or convert
+//! errors into serializable [`ErrorInfo`] payloads via [`Error::to_info`].
 
 use std::fmt::{self, Write as _};
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 /// Convenience alias for fallible operations in `lemmigrate-core`.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Machine- and human-readable error payload suitable for IPC serialization
+/// (e.g. Tauri command responses to a React frontend).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorInfo {
+    /// Stable `snake_case` identifier for the root failure category
+    /// (e.g. `"cancelled"`, `"verification_failed"`, `"unsupported_schema"`).
+    pub code: &'static str,
+    /// Top-level human-readable summary message.
+    pub message: String,
+    /// Full causal chain separated by `": "`, suitable for expandable error logs.
+    pub detail: String,
+}
 
 /// Every failure mode produced by `lemmigrate-core`.
 ///
@@ -28,6 +43,9 @@ pub enum Error {
         /// The underlying cause.
         source: Box<Self>,
     },
+
+    /// The operation was aborted cooperatively via [`crate::CancelToken`].
+    Cancelled,
 
     /// An archive's `schema_version` cannot be read by this build.
     UnsupportedSchema {
@@ -144,6 +162,57 @@ impl Error {
         current
     }
 
+    /// Returns `true` when the root cause of this error is [`Error::Cancelled`].
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self.root(), Self::Cancelled)
+    }
+
+    /// Stable machine-readable identifier for [`Self::root`], suitable for UI
+    /// branching and error localization.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self.root() {
+            Self::Context { .. } => "internal_context",
+            Self::Cancelled => "cancelled",
+            Self::UnsupportedSchema { .. } => "unsupported_schema",
+            Self::InvalidSchemaVersion { .. } => "invalid_schema_version",
+            Self::VerificationFailed { .. } => "verification_failed",
+            Self::MissingManifest { .. } => "missing_manifest",
+            Self::UnsafeArchivePath { .. } => "unsafe_archive_path",
+            Self::InvalidDigest { .. } => "invalid_digest",
+            Self::NotADirectory { .. } => "not_a_directory",
+            Self::MissingFile { .. } => "missing_file",
+            Self::MissingCommandOutput { .. } => "missing_command_output",
+            Self::CommandLaunch { .. } => "command_launch_failed",
+            Self::CommandFailed { .. } => "command_failed",
+            Self::Io(_) => "io_error",
+            Self::Json(_) => "json_error",
+            Self::WalkDir(_) => "walkdir_error",
+        }
+    }
+
+    /// Converts this error into a serializable [`ErrorInfo`] snapshot for IPC/GUI transport.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use lemmigrate_core::Error;
+    ///
+    /// let info = Error::Cancelled.with_context("backup stopped").to_info();
+    /// assert_eq!(info.code, "cancelled");
+    /// assert_eq!(info.message, "backup stopped");
+    /// assert_eq!(info.detail, "backup stopped: operation cancelled by user");
+    /// ```
+    #[must_use]
+    pub fn to_info(&self) -> ErrorInfo {
+        ErrorInfo {
+            code: self.code(),
+            message: self.to_string(),
+            detail: self.display_chain(),
+        }
+    }
+
     /// Wraps this error with an additional human-readable context message.
     #[must_use]
     pub fn with_context(self, context: impl Into<String>) -> Self {
@@ -191,10 +260,23 @@ impl Error {
     }
 }
 
+impl From<Error> for ErrorInfo {
+    fn from(error: Error) -> Self {
+        error.to_info()
+    }
+}
+
+impl From<&Error> for ErrorInfo {
+    fn from(error: &Error) -> Self {
+        error.to_info()
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Context { context, .. } => f.write_str(context),
+            Self::Cancelled => f.write_str("operation cancelled by user"),
             Self::UnsupportedSchema { found, expected } => write!(
                 f,
                 "archive schema {found} is not supported by this build (expected {expected})"
@@ -251,7 +333,8 @@ impl std::error::Error for Error {
             Self::CommandLaunch { source, .. } | Self::Io(source) => Some(source),
             Self::Json(source) => Some(source),
             Self::WalkDir(source) => Some(source),
-            Self::UnsupportedSchema { .. }
+            Self::Cancelled
+            | Self::UnsupportedSchema { .. }
             | Self::InvalidSchemaVersion { .. }
             | Self::VerificationFailed { .. }
             | Self::MissingManifest { .. }
@@ -339,10 +422,22 @@ mod tests {
             nested.root(),
             Error::UnsupportedSchema { found, expected: "0.1.0" } if found == "0.2.0"
         ));
+        assert_eq!(nested.code(), "unsupported_schema");
         assert_eq!(
             nested.display_chain(),
             "restore failed: invalid manifest: archive schema 0.2.0 is not supported by this build (expected 0.1.0)"
         );
+    }
+
+    #[test]
+    fn cancelled_error_is_detected_through_context_and_serializes_to_info() {
+        let err = Error::Cancelled.with_context("while packing archive");
+        assert!(err.is_cancelled());
+
+        let info = ErrorInfo::from(&err);
+        assert_eq!(info.code, "cancelled");
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("\"code\":\"cancelled\""));
     }
 
     #[test]

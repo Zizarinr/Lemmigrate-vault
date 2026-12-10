@@ -9,7 +9,7 @@ use clap::Parser;
 use lemmigrate_cli::args::{Capture, Cli, Command};
 use lemmigrate_cli::report;
 use lemmigrate_core::process::{CommandOutput, CommandRunner};
-use lemmigrate_core::{capture, packager, restore};
+use lemmigrate_core::{capture, estimate, packager, restore};
 
 /// Scripted runner used by external integration tests (no access to `pub(crate)`
 /// helpers inside `lemmigrate-core`).
@@ -83,6 +83,20 @@ fn end_to_end_capture_inspect_dry_run_and_restore_standard_folders() {
     let out_dir = tempfile::tempdir().unwrap();
     let archive_path = out_dir.path().join("migration.lmg");
 
+    // 0. Pre-capture discovery & size estimation (Migration Assistant checklist preview).
+    let est_cli = Cli::try_parse_from(["lemmigrate", "estimate"]).unwrap();
+    let Command::Estimate(est_cmd) = est_cli.command else {
+        panic!("expected estimate command");
+    };
+    let est_paths = est_cmd.resolve_paths_with_home(old_home.path()).unwrap();
+    let runner = IntegrationRunner::non_elevated();
+    let source_est = estimate::estimate_source(&est_paths, &runner).unwrap();
+    assert_eq!(source_est.total_files, 3);
+    assert_eq!(source_est.total_bytes, 7 + 9 + 2);
+    let est_text = report::format_estimate(&source_est);
+    assert!(est_text.contains("Music        not present"));
+    assert!(est_text.contains("Documents"));
+
     // 1. Capture using the Migration Assistant default profile folder discovery.
     let cli = Cli::try_parse_from([
         "lemmigrate",
@@ -98,7 +112,6 @@ fn end_to_end_capture_inspect_dry_run_and_restore_standard_folders() {
         panic!("expected capture command");
     };
     let capture_opts = Capture::into_options_with_home(capture_cmd, old_home.path()).unwrap();
-    let runner = IntegrationRunner::non_elevated();
     let capture_report = capture::run(&capture_opts, &runner).unwrap();
 
     assert_eq!(capture_report.files, 3);

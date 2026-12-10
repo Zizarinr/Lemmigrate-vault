@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result, ResultExt as _};
 use crate::hasher;
+use crate::progress::{CancelToken, NoopProgress, ProgressEvent, ProgressPhase, ProgressSink};
 use crate::timestamp;
 
 /// Schema version written by this build (SPEC.md §5).
@@ -180,9 +181,32 @@ impl Manifest {
     /// Returns an I/O error if an existing file under `root` cannot be read for
     /// hashing.
     pub fn verify_files(&self, root: &Path) -> Result<Vec<VerificationIssue>> {
-        let mut issues = Vec::new();
+        self.verify_files_with_progress(root, &NoopProgress, &CancelToken::new())
+    }
 
-        for entry in &self.files {
+    /// Re-hashes every listed file under `root`, streaming [`ProgressPhase::VerifyingChecksums`]
+    /// events and respecting cooperative `cancel`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Cancelled`] if `cancel` is triggered, or an I/O error if
+    /// an existing file under `root` cannot be read for hashing.
+    pub fn verify_files_with_progress(
+        &self,
+        root: &Path,
+        sink: &dyn ProgressSink,
+        cancel: &CancelToken,
+    ) -> Result<Vec<VerificationIssue>> {
+        let total = self.files.len();
+        sink.on_progress(
+            &ProgressEvent::phase(ProgressPhase::VerifyingChecksums).with_totals(total, 0),
+        );
+
+        let mut issues = Vec::new();
+        let mut bytes_verified = 0u64;
+
+        for (index, entry) in self.files.iter().enumerate() {
+            cancel.check()?;
             let path = resolve_under(root, &entry.relative_path);
 
             if !path.is_file() {
@@ -190,10 +214,17 @@ impl Manifest {
                     relative_path: entry.relative_path.clone(),
                     kind: IssueKind::Missing,
                 });
+                sink.on_progress(
+                    &ProgressEvent::phase(ProgressPhase::VerifyingChecksums)
+                        .with_totals(total, 0)
+                        .with_done(index + 1, bytes_verified)
+                        .with_item(&entry.relative_path),
+                );
                 continue;
             }
 
-            let actual = hasher::hash_file(&path)?;
+            bytes_verified += fs::metadata(&path).map_or(0, |meta| meta.len());
+            let actual = hasher::hash_file_with_cancel(&path, cancel)?;
             if !actual.eq_ignore_ascii_case(&entry.sha256) {
                 issues.push(VerificationIssue {
                     relative_path: entry.relative_path.clone(),
@@ -203,6 +234,13 @@ impl Manifest {
                     },
                 });
             }
+
+            sink.on_progress(
+                &ProgressEvent::phase(ProgressPhase::VerifyingChecksums)
+                    .with_totals(total, 0)
+                    .with_done(index + 1, bytes_verified)
+                    .with_item(&entry.relative_path),
+            );
         }
 
         Ok(issues)
@@ -262,7 +300,8 @@ impl Manifest {
 }
 
 /// Why a file failed verification.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum IssueKind {
     /// Listed in the manifest but absent from the extracted archive.
     Missing,
@@ -276,7 +315,7 @@ pub enum IssueKind {
 }
 
 /// A single verification failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerificationIssue {
     /// Archive-relative path of the affected file.
     pub relative_path: String,

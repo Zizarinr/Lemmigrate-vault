@@ -10,12 +10,12 @@ use std::ffi::OsString;
 
 use anyhow::{Context, Result};
 
-use lemmigrate_core::elevation;
-use lemmigrate_core::packager;
 use lemmigrate_core::process::CommandRunner;
-use lemmigrate_core::{capture, restore};
+use lemmigrate_core::progress::CancelToken;
+use lemmigrate_core::{capture, elevation, estimate, packager, restore};
 
 use args::{Cli, Command};
+use report::TerminalProgress;
 
 /// Executes a parsed [`Cli`] command using `runner` for external OS invocations.
 ///
@@ -25,10 +25,24 @@ use args::{Cli, Command};
 /// declined, if archive verification fails, or if capture/restore I/O fails.
 pub fn execute(cli: Cli, runner: &dyn CommandRunner, raw_args: &[OsString]) -> Result<()> {
     match cli.command {
+        Command::Estimate(command) => run_estimate(&command, runner),
         Command::Capture(command) => run_capture(command, runner),
         Command::Inspect(command) => run_inspect(&command),
         Command::Restore(command) => run_restore(command, runner, raw_args),
     }
+}
+
+fn run_estimate(command: &args::Estimate, runner: &dyn CommandRunner) -> Result<()> {
+    let directories = command.resolve_paths()?;
+    let progress = TerminalProgress::stderr();
+    let cancel = CancelToken::new();
+
+    let summary = estimate::estimate_source_with_progress(&directories, runner, &progress, &cancel);
+    progress.clear();
+
+    let summary = summary?;
+    report::print_estimate(&summary);
+    Ok(())
 }
 
 fn run_capture(command: args::Capture, runner: &dyn CommandRunner) -> Result<()> {
@@ -40,7 +54,12 @@ fn run_capture(command: args::Capture, runner: &dyn CommandRunner) -> Result<()>
     }
     println!();
 
-    let report = capture::run(&options, runner)?;
+    let progress = TerminalProgress::stderr();
+    let cancel = CancelToken::new();
+    let report = capture::run_with_progress(&options, runner, &progress, &cancel);
+    progress.clear();
+
+    let report = report?;
     report::print_capture(&report);
 
     Ok(())
@@ -83,9 +102,15 @@ fn run_restore(
 
     println!("Reading {}", options.archive_path.display());
 
+    let progress = TerminalProgress::stderr();
+    let cancel = CancelToken::new();
+
     // Extraction and verification happen either way, so a dry run reviews the
     // exact plan a real restore would carry out.
-    let prepared = restore::prepare(&options)?;
+    let prepared = restore::prepare_with_progress(&options, &progress, &cancel);
+    progress.clear();
+    let prepared = prepared?;
+
     report::print_plan(prepared.plan(), &options, dry_run);
 
     if dry_run {
@@ -100,9 +125,10 @@ fn run_restore(
     }
 
     println!("\nRestoring...");
-    let report = prepared
-        .apply(&options, runner)
-        .context("the restore did not complete")?;
+    let report = prepared.apply_with_progress(&options, runner, &progress, &cancel);
+    progress.clear();
+
+    let report = report.context("the restore did not complete")?;
     report::print_restore(&report);
 
     Ok(())

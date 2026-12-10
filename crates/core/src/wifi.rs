@@ -32,6 +32,53 @@ pub struct Profile {
     pub path: PathBuf,
 }
 
+/// Runs `netsh wlan show profiles` to list saved network names without
+/// exporting plaintext keys to disk.
+///
+/// Used by pre-capture discovery (`estimate`) so a wizard UI can show how many
+/// wireless networks exist before the user starts a capture.
+///
+/// # Errors
+///
+/// Returns an error if `netsh` cannot be launched or exits non-zero (for
+/// example on a desktop PC with no wireless adapter).
+pub fn list_saved_profiles(runner: &dyn CommandRunner) -> Result<Vec<String>> {
+    let output = runner
+        .run(
+            PROGRAM,
+            &[
+                OsString::from("wlan"),
+                OsString::from("show"),
+                OsString::from("profiles"),
+            ],
+        )
+        .context("failed to query saved Wi-Fi profiles")?;
+
+    output.ensure_success()?;
+    Ok(parse_show_profiles_output(&output.stdout))
+}
+
+/// Parses profile names from `netsh wlan show profiles` output across locales.
+///
+/// `netsh` prints section headers ending with `:` (empty value) and profile
+/// rows formatted as `    <localised scope label> : <profile name>`. Matching
+/// on the `" : "` delimiter with a non-empty right-hand value avoids depending
+/// on English prose.
+#[must_use]
+pub fn parse_show_profiles_output(stdout: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in stdout.lines() {
+        let Some((_label, raw_name)) = line.split_once(" : ") else {
+            continue;
+        };
+        let name = raw_name.trim();
+        if !name.is_empty() && !names.iter().any(|existing| existing == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
 /// Runs `netsh wlan export profile key=clear folder=<folder>`.
 ///
 /// Returns the profiles `netsh` reported writing — empty when the machine has
@@ -547,5 +594,26 @@ mod tests {
             profiles_in(&dir.path().join("absent")).unwrap(),
             [] as [Profile; 0]
         );
+    }
+
+    #[test]
+    fn parses_saved_profile_names_from_netsh_show_profiles_across_locales() {
+        let stdout = "\r\n\
+            Profiles on interface Wi-Fi:\r\n\
+            \r\n\
+            Group policy profiles (read only)\r\n\
+            ---------------------------------\r\n\
+                <None>\r\n\
+            \r\n\
+            User profiles\r\n\
+            -------------\r\n\
+                All User Profile     : HomeNetwork\r\n\
+                Profil Pengguna      : Kantor : 5GHz\r\n";
+
+        let runner = FakeRunner::new().ok(stdout);
+        let names = list_saved_profiles(&runner).unwrap();
+
+        assert_eq!(names, vec!["HomeNetwork", "Kantor : 5GHz"]);
+        assert_eq!(runner.command_lines(), vec!["netsh wlan show profiles"]);
     }
 }

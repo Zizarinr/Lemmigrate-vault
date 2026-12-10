@@ -9,15 +9,16 @@
 //! half-synced `OneDrive` placeholder — and losing the whole capture to one of
 //! them would make the tool useless.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::error::{Error, Result};
 use crate::hasher;
 use crate::manifest::{self, Manifest};
 use crate::packager::ArchiveEntry;
+use crate::progress::{CancelToken, NoopProgress, ProgressEvent, ProgressPhase, ProgressSink};
 
 /// Top-level directory inside the archive that holds user files (SPEC.md §4).
 pub const FILES_PREFIX: &str = "files";
@@ -35,7 +36,7 @@ pub const DEFAULT_USER_DIRS: [&str; 6] = [
 ];
 
 /// A file that will go into the archive.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScannedFile {
     /// Where it goes inside the archive, e.g. `files/Documents/notes.txt`.
     pub archive_path: String,
@@ -48,7 +49,7 @@ pub struct ScannedFile {
 }
 
 /// A file that could not be read, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedFile {
     /// Source path on disk that could not be migrated.
     pub source: PathBuf,
@@ -57,7 +58,7 @@ pub struct SkippedFile {
 }
 
 /// The result of scanning one or more directories.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scan {
     /// Readable regular files hashed in place.
     pub files: Vec<ScannedFile>,
@@ -92,11 +93,13 @@ impl Scan {
             .map(|file| ArchiveEntry::new(&file.archive_path, &file.source))
             .collect()
     }
+}
 
-    fn merge(&mut self, other: Self) {
-        self.files.extend(other.files);
-        self.skipped.extend(other.skipped);
-    }
+/// A discovered file queued for SHA-256 hashing.
+struct PendingFile {
+    archive_path: String,
+    source: PathBuf,
+    bytes: u64,
 }
 
 /// Scans several directories into one [`Scan`].
@@ -110,9 +113,31 @@ impl Scan {
 /// as a drive root `D:\`), or [`Error::NotADirectory`] if any listed path is not
 /// a directory.
 pub fn scan_all(directories: &[PathBuf]) -> Result<Scan> {
-    let mut combined = Scan::default();
+    scan_all_with_progress(directories, &NoopProgress, &CancelToken::new())
+}
+
+/// Scans several directories with real-time [`ProgressPhase::ScanningFiles`]
+/// updates and cooperative cancellation.
+///
+/// Performs a fast metadata walk first so every emitted progress event carries
+/// accurate `(items_total, bytes_total)` denominators for determinate UI
+/// progress bars.
+///
+/// # Errors
+///
+/// Returns [`Error::Cancelled`] if `cancel` is triggered,
+/// [`Error::UnsafeArchivePath`] if a directory lacks a leaf name, or
+/// [`Error::NotADirectory`] if any listed path is not a directory.
+pub fn scan_all_with_progress(
+    directories: &[PathBuf],
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<Scan> {
+    let mut pending = Vec::new();
+    let mut skipped = Vec::new();
 
     for directory in directories {
+        cancel.check()?;
         let name = directory
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -120,10 +145,16 @@ pub fn scan_all(directories: &[PathBuf]) -> Result<Scan> {
                 detail: format!("cannot derive a folder name for `{}`", directory.display()),
             })?;
 
-        combined.merge(scan(directory, &format!("{FILES_PREFIX}/{name}"))?);
+        collect_pending(
+            directory,
+            &format!("{FILES_PREFIX}/{name}"),
+            &mut pending,
+            &mut skipped,
+            cancel,
+        )?;
     }
 
-    Ok(combined)
+    hash_pending(pending, skipped, sink, cancel)
 }
 
 /// Hashes every file under `source`, mapping each to `<archive_prefix>/<rest>`.
@@ -136,20 +167,49 @@ pub fn scan_all(directories: &[PathBuf]) -> Result<Scan> {
 /// Returns [`Error::NotADirectory`] if `source` does not exist or is not a
 /// directory, or [`Error::UnsafeArchivePath`] if `archive_prefix` is unsafe.
 pub fn scan(source: &Path, archive_prefix: &str) -> Result<Scan> {
+    scan_with_progress(source, archive_prefix, &NoopProgress, &CancelToken::new())
+}
+
+/// Hashes every file under `source` while streaming [`ProgressPhase::ScanningFiles`]
+/// events and checking `cancel`.
+///
+/// # Errors
+///
+/// Returns [`Error::Cancelled`] if `cancel` is triggered,
+/// [`Error::NotADirectory`] if `source` is not a directory, or
+/// [`Error::UnsafeArchivePath`] if `archive_prefix` is unsafe.
+pub fn scan_with_progress(
+    source: &Path,
+    archive_prefix: &str,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<Scan> {
+    let mut pending = Vec::new();
+    let mut skipped = Vec::new();
+    collect_pending(source, archive_prefix, &mut pending, &mut skipped, cancel)?;
+    hash_pending(pending, skipped, sink, cancel)
+}
+
+fn collect_pending(
+    source: &Path,
+    archive_prefix: &str,
+    pending: &mut Vec<PendingFile>,
+    skipped: &mut Vec<SkippedFile>,
+    cancel: &CancelToken,
+) -> Result<()> {
     if !source.is_dir() {
         return Err(Error::NotADirectory {
             path: source.to_path_buf(),
         });
     }
 
-    let mut scan = Scan::default();
-
     for entry in WalkDir::new(source).min_depth(1).sort_by_file_name() {
+        cancel.check()?;
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
                 // A directory we cannot list, usually an ACL we do not hold.
-                scan.skipped.push(SkippedFile {
+                skipped.push(SkippedFile {
                     source: error.path().unwrap_or(source).to_path_buf(),
                     reason: unreadable_reason(&error),
                 });
@@ -161,7 +221,7 @@ pub fn scan(source: &Path, archive_prefix: &str) -> Result<Scan> {
             // Directories are implied by their contents; symlinks and device
             // nodes are not migratable as data.
             if entry.file_type().is_symlink() {
-                scan.skipped.push(SkippedFile {
+                skipped.push(SkippedFile {
                     source: entry.path().to_path_buf(),
                     reason: "symbolic links are not migrated".to_string(),
                 });
@@ -178,33 +238,75 @@ pub fn scan(source: &Path, archive_prefix: &str) -> Result<Scan> {
         let archive_path =
             manifest::normalize_archive_path(&Path::new(archive_prefix).join(relative))?;
 
-        let bytes = match fs::metadata(entry.path()) {
-            Ok(metadata) => metadata.len(),
-            Err(error) => {
-                scan.skipped.push(SkippedFile {
-                    source: entry.path().to_path_buf(),
-                    reason: error.to_string(),
-                });
-                continue;
-            }
-        };
-
-        match hasher::hash_file(entry.path()) {
-            Ok(sha256) => scan.files.push(ScannedFile {
+        match entry.metadata() {
+            Ok(metadata) => pending.push(PendingFile {
                 archive_path,
                 source: entry.path().to_path_buf(),
-                sha256,
-                bytes,
+                bytes: metadata.len(),
             }),
-            Err(error) => scan.skipped.push(SkippedFile {
+            Err(error) => skipped.push(SkippedFile {
                 source: entry.path().to_path_buf(),
-                // The root cause ("Access is denied") is what the user needs.
-                reason: error.root_cause_message(),
+                reason: unreadable_reason(&error),
             }),
         }
     }
 
-    Ok(scan)
+    Ok(())
+}
+
+fn hash_pending(
+    pending: Vec<PendingFile>,
+    mut skipped: Vec<SkippedFile>,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<Scan> {
+    let total_items = pending.len();
+    let total_bytes: u64 = pending.iter().map(|item| item.bytes).sum();
+
+    sink.on_progress(
+        &ProgressEvent::phase(ProgressPhase::ScanningFiles).with_totals(total_items, total_bytes),
+    );
+
+    let mut files = Vec::with_capacity(total_items);
+    let mut bytes_done = 0u64;
+
+    for (index, item) in pending.into_iter().enumerate() {
+        cancel.check()?;
+        match hasher::hash_file_with_cancel(&item.source, cancel) {
+            Ok(sha256) => {
+                bytes_done += item.bytes;
+                sink.on_progress(
+                    &ProgressEvent::phase(ProgressPhase::ScanningFiles)
+                        .with_totals(total_items, total_bytes)
+                        .with_done(index + 1, bytes_done)
+                        .with_item(&item.archive_path),
+                );
+                files.push(ScannedFile {
+                    archive_path: item.archive_path,
+                    source: item.source,
+                    sha256,
+                    bytes: item.bytes,
+                });
+            }
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(error) => {
+                bytes_done += item.bytes;
+                sink.on_progress(
+                    &ProgressEvent::phase(ProgressPhase::ScanningFiles)
+                        .with_totals(total_items, total_bytes)
+                        .with_done(index + 1, bytes_done)
+                        .with_item(&item.archive_path),
+                );
+                skipped.push(SkippedFile {
+                    source: item.source,
+                    // The root cause ("Access is denied") is what the user needs.
+                    reason: error.root_cause_message(),
+                });
+            }
+        }
+    }
+
+    Ok(Scan { files, skipped })
 }
 
 fn unreadable_reason(error: &walkdir::Error) -> String {
@@ -216,6 +318,9 @@ fn unreadable_reason(error: &walkdir::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::fs;
+    use std::sync::Mutex;
 
     use tempfile::TempDir;
 
@@ -257,6 +362,43 @@ mod tests {
             .expect("notes.txt missing");
         assert_eq!(notes.sha256, NOTES_DIGEST);
         assert_eq!(notes.bytes, 3);
+    }
+
+    #[test]
+    fn emits_determinate_scanning_progress_and_respects_cancellation() {
+        let dir = documents();
+        let events: Mutex<Vec<ProgressEvent>> = Mutex::new(Vec::new());
+        let cancel = CancelToken::new();
+
+        let scan = scan_all_with_progress(
+            &[dir.path().join("Documents")],
+            &|event: &ProgressEvent| events.lock().unwrap().push(event.clone()),
+            &cancel,
+        )
+        .unwrap();
+
+        assert_eq!(scan.files.len(), 2);
+        let recorded = events.lock().unwrap();
+        // Initial 0/2 event + 2 per-file completion events.
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].items_total, Some(2));
+        assert_eq!(recorded[0].bytes_total, Some(11));
+        assert_eq!(recorded[2].items_done, 2);
+        assert_eq!(recorded[2].bytes_done, 11);
+
+        // Now verify mid-scan cancellation aborts cleanly.
+        let abort_token = CancelToken::new();
+        let err = scan_all_with_progress(
+            &[dir.path().join("Documents")],
+            &|event: &ProgressEvent| {
+                if event.items_done == 1 {
+                    abort_token.cancel();
+                }
+            },
+            &abort_token,
+        )
+        .unwrap_err();
+        assert!(err.is_cancelled());
     }
 
     #[test]

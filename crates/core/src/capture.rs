@@ -12,18 +12,20 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::error::{Error, Result, ResultExt as _};
 use crate::manifest::{self, MANIFEST_FILE_NAME, Manifest};
 use crate::packager::{self, ArchiveEntry, PackSummary};
 use crate::process::{CommandOutput, CommandRunner};
+use crate::progress::{CancelToken, NoopProgress, ProgressEvent, ProgressPhase, ProgressSink};
 use crate::scanner::{self, SkippedFile};
 use crate::{wallpaper, wifi, winget};
 
 /// Optional migration categories, mirroring the category checklist of macOS
 /// Migration Assistant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     /// Installed application list (`winget export` / `winget import`).
     pub apps: bool,
@@ -62,7 +64,7 @@ impl Default for Selection {
 }
 
 /// What to capture and where to put it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureOptions {
     /// Destination `.lmg` path.
     pub archive_path: PathBuf,
@@ -73,7 +75,8 @@ pub struct CaptureOptions {
 }
 
 /// How one optional capture or restore step turned out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", content = "detail", rename_all = "snake_case")]
 pub enum StepStatus {
     /// Completed, with a human-readable summary.
     Done(String),
@@ -101,7 +104,7 @@ impl StepStatus {
 }
 
 /// What a capture produced.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureReport {
     /// Path where the `.lmg` archive was written.
     pub archive_path: PathBuf,
@@ -131,14 +134,48 @@ pub struct CaptureReport {
 /// any requested user directory in `options.directories` does not exist, or if
 /// writing the final `.lmg` archive fails.
 pub fn run(options: &CaptureOptions, runner: &dyn CommandRunner) -> Result<CaptureReport> {
+    run_with_progress(options, runner, &NoopProgress, &CancelToken::new())
+}
+
+/// Runs a capture end to end while emitting real-time [`ProgressEvent`] updates
+/// and supporting cooperative cancellation via `cancel`.
+///
+/// If cancelled at any stage (including mid-pack), no partial `.lmg` file is
+/// left at `options.archive_path`.
+///
+/// # Errors
+///
+/// Returns [`Error::Cancelled`] if `cancel` is triggered, or an error if staging
+/// creation, directory scanning, or archive writing fails.
+pub fn run_with_progress(
+    options: &CaptureOptions,
+    runner: &dyn CommandRunner,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<CaptureReport> {
+    cancel.check()?;
     let staging = tempfile::tempdir().context("failed to create a staging directory")?;
     let source_os = detect_source_os(runner);
 
+    if options.selection.apps {
+        sink.on_progress(&ProgressEvent::phase(ProgressPhase::ExportingApps));
+    }
+    cancel.check()?;
     let apps = capture_apps(options, runner, staging.path());
+
+    if options.selection.wifi {
+        sink.on_progress(&ProgressEvent::phase(ProgressPhase::ExportingWifi));
+    }
+    cancel.check()?;
     let wifi = capture_wifi(options, runner, staging.path());
+
+    if options.selection.wallpaper {
+        sink.on_progress(&ProgressEvent::phase(ProgressPhase::CapturingWallpaper));
+    }
+    cancel.check()?;
     let wallpaper = capture_wallpaper(options, runner, staging.path());
 
-    let scan = scanner::scan_all(&options.directories)?;
+    let scan = scanner::scan_all_with_progress(&options.directories, sink, cancel)?;
 
     let mut manifest = Manifest::new(&source_os)
         .with_apps(apps.is_done())
@@ -146,7 +183,7 @@ pub fn run(options: &CaptureOptions, runner: &dyn CommandRunner) -> Result<Captu
 
     // Generated artifacts are hashed too, so restore can verify the whole
     // archive and not just the user's files.
-    let mut entries = stage_entries(staging.path(), &mut manifest)?;
+    let mut entries = stage_entries(staging.path(), &mut manifest, cancel)?;
     scan.record_in(&mut manifest)?;
     entries.extend(scan.archive_entries());
 
@@ -154,7 +191,8 @@ pub fn run(options: &CaptureOptions, runner: &dyn CommandRunner) -> Result<Captu
     manifest.write_to(&manifest_path)?;
     entries.push(ArchiveEntry::new(MANIFEST_FILE_NAME, &manifest_path));
 
-    let pack = packager::pack_entries(entries, &options.archive_path)?;
+    let pack = packager::pack_entries_with_progress(entries, &options.archive_path, sink, cancel)?;
+    sink.on_progress(&ProgressEvent::phase(ProgressPhase::Completed));
 
     Ok(CaptureReport {
         archive_path: options.archive_path.clone(),
@@ -253,10 +291,15 @@ fn capture_wallpaper(
 ///
 /// Runs before `manifest.json` is written, so the manifest never tries to
 /// contain its own hash.
-fn stage_entries(staging: &Path, manifest: &mut Manifest) -> Result<Vec<ArchiveEntry>> {
+fn stage_entries(
+    staging: &Path,
+    manifest: &mut Manifest,
+    cancel: &CancelToken,
+) -> Result<Vec<ArchiveEntry>> {
     let mut entries = Vec::new();
 
     for entry in WalkDir::new(staging).min_depth(1).sort_by_file_name() {
+        cancel.check()?;
         let entry = entry.with_context(|| format!("failed to walk `{}`", staging.display()))?;
         if !entry.file_type().is_file() {
             continue;
@@ -731,5 +774,38 @@ mod tests {
         // Guards SPEC.md §4: the staging path must mirror the archive layout.
         assert_eq!(winget::ARCHIVE_PATH, "apps/winget.json");
         assert_eq!(wifi::ARCHIVE_DIR, "settings/wifi");
+    }
+
+    #[test]
+    fn run_with_progress_streams_ordered_phases_and_completes() {
+        let dir = documents();
+        let out = tempfile::tempdir().unwrap();
+        let archive = out.path().join("backup.lmg");
+        let phases = std::sync::Mutex::new(Vec::new());
+
+        let report = run_with_progress(
+            &options(&archive, vec![dir.path().join("Documents")]),
+            &full_runner(),
+            &|event: &ProgressEvent| {
+                let mut guard = phases.lock().unwrap();
+                if guard.last() != Some(&event.phase) {
+                    guard.push(event.phase);
+                }
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(report.files, 2);
+        assert_eq!(
+            *phases.lock().unwrap(),
+            vec![
+                ProgressPhase::ExportingApps,
+                ProgressPhase::ExportingWifi,
+                ProgressPhase::ScanningFiles,
+                ProgressPhase::PackingArchive,
+                ProgressPhase::Completed,
+            ]
+        );
     }
 }

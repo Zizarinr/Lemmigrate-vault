@@ -11,6 +11,7 @@ use clap::{Args, Parser, Subcommand};
 
 use lemmigrate_core::DEFAULT_USER_DIRS;
 use lemmigrate_core::capture::{CaptureOptions, Selection};
+use lemmigrate_core::estimate;
 use lemmigrate_core::packager::ARCHIVE_EXTENSION;
 use lemmigrate_core::restore::{OverwritePolicy, RestoreOptions};
 
@@ -30,12 +31,68 @@ pub struct Cli {
 /// Supported CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Scan this machine and estimate migratable folder sizes before capturing.
+    Estimate(Estimate),
     /// Capture this machine's apps, Wi-Fi profiles, wallpaper and folders into a `.lmg`.
     Capture(Capture),
     /// Preview the contents of a `.lmg` archive instantly without extracting files.
     Inspect(Inspect),
     /// Restore a `.lmg` onto this machine.
     Restore(Restore),
+}
+
+/// Arguments for `lemmigrate estimate`.
+#[derive(Debug, Args)]
+pub struct Estimate {
+    /// Comma-separated folders to size. Relative names resolve against
+    /// `%USERPROFILE%`. When omitted, all 6 standard profile folders are sized.
+    #[arg(long, value_name = "DIRS", value_delimiter = ',')]
+    pub dirs: Option<Vec<String>>,
+}
+
+impl Estimate {
+    /// Resolves candidate folders to size against `%USERPROFILE%`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `%USERPROFILE%` is unset or an explicit folder entry
+    /// is empty.
+    pub fn resolve_paths(&self) -> Result<Vec<PathBuf>> {
+        let home = user_profile()?;
+        self.resolve_paths_with_home(&home)
+    }
+
+    /// Resolves candidate folders to size against an explicit `home` directory.
+    ///
+    /// Unlike `capture`, non-existent explicit or default paths are preserved so
+    /// the estimate report can display `not present` alongside existing folders.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `--dirs` contains an empty folder name.
+    pub fn resolve_paths_with_home(&self, home: &Path) -> Result<Vec<PathBuf>> {
+        let Some(names) = self.dirs.as_deref() else {
+            return Ok(estimate::standard_profile_paths(home));
+        };
+
+        let mut paths = Vec::with_capacity(names.len());
+        for raw in names {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                bail!("--dirs contains an empty folder name");
+            }
+            let path = if Path::new(trimmed).is_absolute() {
+                PathBuf::from(trimmed)
+            } else {
+                home.join(trimmed)
+            };
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            bail!("--dirs needs at least one folder");
+        }
+        Ok(paths)
+    }
 }
 
 /// Arguments for `lemmigrate capture`.
@@ -368,6 +425,32 @@ mod tests {
             panic!("expected the inspect subcommand");
         };
         assert_eq!(inspect.input, PathBuf::from("D:\\backup.lmg"));
+    }
+
+    #[test]
+    fn parses_the_estimate_invocation_with_and_without_dirs() {
+        let default_cli = Cli::try_parse_from(["lemmigrate", "estimate"]).unwrap();
+        let Command::Estimate(default_est) = default_cli.command else {
+            panic!("expected estimate subcommand");
+        };
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            default_est
+                .resolve_paths_with_home(home.path())
+                .unwrap()
+                .len(),
+            6
+        );
+
+        let custom_cli =
+            Cli::try_parse_from(["lemmigrate", "estimate", "--dirs", "Documents,Games"]).unwrap();
+        let Command::Estimate(custom_est) = custom_cli.command else {
+            panic!("expected estimate subcommand");
+        };
+        assert_eq!(
+            custom_est.resolve_paths_with_home(home.path()).unwrap(),
+            vec![home.path().join("Documents"), home.path().join("Games")]
+        );
     }
 
     #[test]

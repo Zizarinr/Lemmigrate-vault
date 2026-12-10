@@ -90,6 +90,17 @@ Sandbox is not enabled on your edition of Windows.
 
 ## Usage
 
+### 0. Size your machine first — `estimate`
+
+```powershell
+lemmigrate estimate
+```
+
+Scans filesystem metadata without hashing file contents and reports available
+categories (`winget`, saved Wi-Fi networks without exporting keys, desktop
+wallpaper) plus per-folder sizes across the 6 standard user folders — powering
+both CLI pre-flight checks and the Migration Assistant checklist UI.
+
 ### 1. On the old laptop — capture
 
 ```powershell
@@ -176,10 +187,11 @@ Wi-Fi profiles.
 ### CLI Summary
 
 ```
-capture --out <PATH> [--dirs <DIRS>] [--no-apps] [--no-wifi] [--no-wallpaper]
-inspect --in <PATH>
-restore --in <PATH> [--dry-run] [--to <DIR>] [--overwrite] [--elevate]
-                    [--no-apps] [--no-wifi] [--no-wallpaper]
+estimate [--dirs <DIRS>]
+capture  --out <PATH> [--dirs <DIRS>] [--no-apps] [--no-wifi] [--no-wallpaper]
+inspect  --in <PATH>
+restore  --in <PATH> [--dry-run] [--to <DIR>] [--overwrite] [--elevate]
+                      [--no-apps] [--no-wifi] [--no-wallpaper]
 ```
 
 `lemmigrate <command> --help` prints the full option details.

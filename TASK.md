@@ -77,11 +77,26 @@ preserves full causal chains (`display_chain()`), and exposes `.root()` so Phase
 
 ---
 
-## Phase 2 Readiness (Next: Desktop GUI MVP — v0.2)
+## Phase 2 — Desktop GUI MVP (v0.2) — IN PROGRESS
 
-`crates/core` is now ready for Tauri v2 integration:
-- Strongly typed `Selection`, `OverwritePolicy`, `ArchiveSummary`, `CaptureReport`,
-  `RestorePlan`, `RestoreReport`, and `lemmigrate_core::Error`.
-- Remaining `core` addition when starting Phase 2: progress event callback /
-  channel on `scanner::scan` and `packager::pack_entries` + pre-capture size
-  estimation for the live wizard progress bar.
+### Phase 2A — Core Wizard & Streaming Engine (`lemmigrate-core` + CLI) — COMPLETE
+
+All `crates/core` capabilities required by the Tauri v2 Migration Assistant
+wizard are implemented, serializable, and verified:
+
+| # | Area | Status | Key Modules / Files |
+|---|------|--------|---------------------|
+| 1 | Real-time determinate `ProgressEvent` stream (`ProgressPhase`, `ProgressSink`) | done | `crates/core/src/progress.rs` |
+| 2 | Thread-safe cooperative `CancelToken` + partial `.lmg` cleanup on cancel/error | done | `progress.rs`, `hasher.rs`, `packager.rs`, `scanner.rs`, `capture.rs`, `restore.rs` |
+| 3 | Pre-capture machine discovery & metadata-only folder size estimator | done | `crates/core/src/estimate.rs`, `wifi::list_saved_profiles` |
+| 4 | Full `serde` (`Serialize` / `Deserialize`) across all options, plans, reports & `ErrorInfo` | done | `error.rs`, `capture.rs`, `restore.rs`, `packager.rs`, `manifest.rs`, `scanner.rs` |
+| 5 | `lemmigrate estimate` subcommand & TTY-aware `TerminalProgress` in CLI | done | `crates/cli/src/args.rs`, `report.rs`, `lib.rs` |
+
+### Phase 2B — Desktop Wizard UI (`crates/gui` — Tauri v2 + React + Tailwind CSS) — NEXT
+
+- Scaffold `crates/gui` (`src-tauri` + React/TypeScript frontend).
+- Build the macOS Migration Assistant-style multi-step wizard:
+  1. Mode selection (*Backup This PC* vs *Restore onto This PC*)
+  2. Category & folder checklist with live size calculation (`estimate_source` / `packager::inspect`)
+  3. Determinate progress bar, active item indicator, cancel button (`CancelToken`), and clear error log (`ErrorInfo`)
+  4. Completion summary screen

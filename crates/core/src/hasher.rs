@@ -2,7 +2,8 @@
 //! on restore.
 //!
 //! Everything here streams in fixed-size chunks so that hashing a multi-gigabyte
-//! user folder never loads a whole file into memory.
+//! user folder never loads a whole file into memory, and cooperative cancellation
+//! is checked between 64 KiB chunks.
 
 use std::fs::File;
 use std::io::{BufReader, Read};
@@ -11,6 +12,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Result, ResultExt as _};
+use crate::progress::CancelToken;
 
 /// Size of the streaming read buffer (64 KiB).
 const CHUNK_SIZE: usize = 64 * 1024;
@@ -42,11 +44,22 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 /// # Errors
 ///
 /// Returns an error if reading from `reader` fails.
-pub fn hash_reader<R: Read>(mut reader: R) -> Result<String> {
+pub fn hash_reader<R: Read>(reader: R) -> Result<String> {
+    hash_reader_with_cancel(reader, &CancelToken::new())
+}
+
+/// Hashes everything `reader` yields until EOF, checking `cancel` between chunks.
+///
+/// # Errors
+///
+/// Returns [`crate::Error::Cancelled`] if `cancel` is triggered, or an I/O error
+/// if reading from `reader` fails.
+pub fn hash_reader_with_cancel<R: Read>(mut reader: R, cancel: &CancelToken) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; CHUNK_SIZE];
 
     loop {
+        cancel.check()?;
         let read = reader
             .read(&mut buffer)
             .context("failed to read input while hashing")?;
@@ -65,11 +78,26 @@ pub fn hash_reader<R: Read>(mut reader: R) -> Result<String> {
 ///
 /// Returns an error if `path` cannot be opened or read.
 pub fn hash_file(path: &Path) -> Result<String> {
+    hash_file_with_cancel(path, &CancelToken::new())
+}
+
+/// Hashes a file on disk in streaming 64 KiB chunks, aborting promptly if
+/// `cancel` is triggered mid-file.
+///
+/// # Errors
+///
+/// Returns [`crate::Error::Cancelled`] if `cancel` is triggered, or an I/O error
+/// if `path` cannot be opened or read.
+pub fn hash_file_with_cancel(path: &Path, cancel: &CancelToken) -> Result<String> {
+    cancel.check()?;
     let file = File::open(path)
         .with_context(|| format!("failed to open `{}` for hashing", path.display()))?;
 
-    hash_reader(BufReader::with_capacity(CHUNK_SIZE, file))
-        .with_context(|| format!("failed to hash `{}`", path.display()))
+    let result = hash_reader_with_cancel(BufReader::with_capacity(CHUNK_SIZE, file), cancel);
+    match result {
+        Err(err) if err.is_cancelled() => Err(err),
+        other => other.with_context(|| format!("failed to hash `{}`", path.display())),
+    }
 }
 
 /// Returns `true` when the file on disk hashes to `expected`.
@@ -155,6 +183,19 @@ mod tests {
             hash_reader(Cursor::new(&payload)).unwrap(),
             hash_bytes(&payload)
         );
+    }
+
+    #[test]
+    fn cancelled_token_aborts_hashing_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, b"abc").unwrap();
+
+        let token = CancelToken::new();
+        token.cancel();
+
+        let err = hash_file_with_cancel(&path, &token).unwrap_err();
+        assert!(err.is_cancelled());
     }
 
     #[test]

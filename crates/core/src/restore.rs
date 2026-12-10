@@ -13,6 +13,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::capture::{Selection, StepStatus};
@@ -20,6 +21,7 @@ use crate::error::{Error, Result, ResultExt as _};
 use crate::manifest::{self, Manifest, VerificationIssue};
 use crate::packager;
 use crate::process::CommandRunner;
+use crate::progress::{CancelToken, NoopProgress, ProgressEvent, ProgressPhase, ProgressSink};
 use crate::scanner::FILES_PREFIX;
 use crate::{wallpaper, wifi, winget};
 
@@ -27,7 +29,8 @@ use crate::{wallpaper, wifi, winget};
 const WALLPAPER_DIR: &str = "Pictures/Lemmigrate";
 
 /// Policy controlling whether existing destination files may be overwritten.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OverwritePolicy {
     /// Keep any file that already exists at the destination (safe default).
     #[default]
@@ -45,7 +48,7 @@ impl OverwritePolicy {
 }
 
 /// What to restore and where.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestoreOptions {
     /// Path of the `.lmg` archive to restore.
     pub archive_path: PathBuf,
@@ -59,7 +62,8 @@ pub struct RestoreOptions {
 }
 
 /// What would happen to one file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FileAction {
     /// Not present on the target; will be written.
     Create,
@@ -70,7 +74,7 @@ pub enum FileAction {
 }
 
 /// One file in the plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedFile {
     /// Path inside the archive (e.g. `files/Documents/notes.txt`).
     pub archive_path: String,
@@ -81,7 +85,7 @@ pub struct PlannedFile {
 }
 
 /// Everything a restore would do, before anything is done.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestorePlan {
     /// Parsed `manifest.json` from the archive.
     pub manifest: Manifest,
@@ -122,7 +126,7 @@ impl RestorePlan {
 }
 
 /// What a restore actually did.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestoreReport {
     /// Number of user files written to the destination.
     pub files_written: usize,
@@ -178,22 +182,50 @@ impl PreparedRestore {
         options: &RestoreOptions,
         runner: &dyn CommandRunner,
     ) -> Result<RestoreReport> {
+        self.apply_with_progress(options, runner, &NoopProgress, &CancelToken::new())
+    }
+
+    /// Carries out the plan while emitting [`ProgressEvent`] updates and
+    /// respecting cooperative cancellation via `cancel`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Cancelled`] if `cancel` is triggered,
+    /// [`Error::VerificationFailed`] if any file failed SHA-256 verification,
+    /// or an I/O error if copying user files to the destination fails.
+    pub fn apply_with_progress(
+        &self,
+        options: &RestoreOptions,
+        runner: &dyn CommandRunner,
+        sink: &dyn ProgressSink,
+        cancel: &CancelToken,
+    ) -> Result<RestoreReport> {
+        cancel.check()?;
         if !self.plan.is_verified() {
             return Err(Error::VerificationFailed {
                 issue_count: self.plan.issues.len(),
             });
         }
 
-        let (files_written, bytes_written) = self.restore_files()?;
-        let (wifi, wifi_failures) = self.restore_wifi(options, runner);
+        let (files_written, bytes_written) = self.restore_files(sink, cancel)?;
+        cancel.check()?;
+
+        let (wifi, wifi_failures) = self.restore_wifi(options, runner, sink, cancel)?;
+        cancel.check()?;
+
+        let wallpaper = self.restore_wallpaper(options, runner, sink);
+        cancel.check()?;
+
+        let apps = self.restore_apps(options, runner, sink);
+        sink.on_progress(&ProgressEvent::phase(ProgressPhase::Completed));
 
         Ok(RestoreReport {
             files_written,
             files_skipped: self.plan.files_to_skip(),
             bytes_written,
-            apps: self.restore_apps(options, runner),
+            apps,
             wifi,
-            wallpaper: self.restore_wallpaper(options, runner),
+            wallpaper,
             wifi_failures,
         })
     }
@@ -203,6 +235,7 @@ impl PreparedRestore {
         &self,
         options: &RestoreOptions,
         runner: &dyn CommandRunner,
+        sink: &dyn ProgressSink,
     ) -> StepStatus {
         if !options.selection.wallpaper {
             return StepStatus::Disabled;
@@ -215,17 +248,43 @@ impl PreparedRestore {
             return StepStatus::Skipped("the archive has no wallpaper".to_string());
         };
 
+        sink.on_progress(
+            &ProgressEvent::phase(ProgressPhase::RestoringWallpaper)
+                .with_item(destination.display().to_string()),
+        );
+
         match wallpaper::import(runner, &source, destination) {
             Ok(()) => StepStatus::Done(destination.display().to_string()),
             Err(error) => StepStatus::Skipped(error.display_chain()),
         }
     }
 
-    fn restore_files(&self) -> Result<(usize, u64)> {
-        let mut written = 0;
-        let mut bytes = 0;
+    fn restore_files(&self, sink: &dyn ProgressSink, cancel: &CancelToken) -> Result<(usize, u64)> {
+        let total_to_write = self.plan.files_to_write();
+        let total_bytes: u64 = self
+            .plan
+            .files
+            .iter()
+            .filter(|file| file.action != FileAction::SkipExisting)
+            .map(|file| {
+                fs::metadata(manifest::resolve_under(
+                    self.staging.path(),
+                    &file.archive_path,
+                ))
+                .map_or(0, |meta| meta.len())
+            })
+            .sum();
+
+        sink.on_progress(
+            &ProgressEvent::phase(ProgressPhase::RestoringFiles)
+                .with_totals(total_to_write, total_bytes),
+        );
+
+        let mut written = 0usize;
+        let mut bytes = 0u64;
 
         for file in &self.plan.files {
+            cancel.check()?;
             if file.action == FileAction::SkipExisting {
                 continue;
             }
@@ -244,6 +303,13 @@ impl PreparedRestore {
                 )
             })?;
             written += 1;
+
+            sink.on_progress(
+                &ProgressEvent::phase(ProgressPhase::RestoringFiles)
+                    .with_totals(total_to_write, total_bytes)
+                    .with_done(written, bytes)
+                    .with_item(file.destination.display().to_string()),
+            );
         }
 
         Ok((written, bytes))
@@ -254,31 +320,45 @@ impl PreparedRestore {
         &self,
         options: &RestoreOptions,
         runner: &dyn CommandRunner,
-    ) -> (StepStatus, Vec<String>) {
+        sink: &dyn ProgressSink,
+        cancel: &CancelToken,
+    ) -> Result<(StepStatus, Vec<String>)> {
         if !options.selection.wifi {
-            return (StepStatus::Disabled, Vec::new());
+            return Ok((StepStatus::Disabled, Vec::new()));
         }
         if self.plan.wifi_profiles.is_empty() {
-            return (
+            return Ok((
                 StepStatus::Skipped("the archive has no Wi-Fi profiles".to_string()),
                 Vec::new(),
-            );
+            ));
         }
 
         let folder = manifest::resolve_under(self.staging.path(), wifi::ARCHIVE_DIR);
         let profiles = match wifi::profiles_in(&folder) {
             Ok(profiles) => profiles,
-            Err(error) => return (StepStatus::Skipped(error.display_chain()), Vec::new()),
+            Err(error) => return Ok((StepStatus::Skipped(error.display_chain()), Vec::new())),
         };
+
+        let total = profiles.len();
+        sink.on_progress(&ProgressEvent::phase(ProgressPhase::RestoringWifi).with_totals(total, 0));
 
         let mut imported = 0;
         let mut failures = Vec::new();
 
-        for profile in &profiles {
+        for (index, profile) in profiles.iter().enumerate() {
+            cancel.check()?;
             match wifi::import_profile(runner, &profile.path) {
                 Ok(()) => imported += 1,
-                Err(error) => failures.push(format!("{}: {}", profile.name, error.display_chain())),
+                Err(error) => {
+                    failures.push(format!("{}: {}", profile.name, error.display_chain()));
+                }
             }
+            sink.on_progress(
+                &ProgressEvent::phase(ProgressPhase::RestoringWifi)
+                    .with_totals(total, 0)
+                    .with_done(index + 1, 0)
+                    .with_item(&profile.name),
+            );
         }
 
         let status = if imported == 0 {
@@ -287,10 +367,15 @@ impl PreparedRestore {
             StepStatus::Done(format!("{imported} of {} profiles", profiles.len()))
         };
 
-        (status, failures)
+        Ok((status, failures))
     }
 
-    fn restore_apps(&self, options: &RestoreOptions, runner: &dyn CommandRunner) -> StepStatus {
+    fn restore_apps(
+        &self,
+        options: &RestoreOptions,
+        runner: &dyn CommandRunner,
+        sink: &dyn ProgressSink,
+    ) -> StepStatus {
         if !options.selection.apps {
             return StepStatus::Disabled;
         }
@@ -300,6 +385,11 @@ impl PreparedRestore {
         if !winget::is_available(runner) {
             return StepStatus::Skipped("winget is not available on this machine".to_string());
         }
+
+        sink.on_progress(
+            &ProgressEvent::phase(ProgressPhase::RestoringApps)
+                .with_totals(self.plan.packages.len(), 0),
+        );
 
         let app_list = manifest::resolve_under(self.staging.path(), winget::ARCHIVE_PATH);
         match winget::import(runner, &app_list) {
@@ -320,12 +410,29 @@ impl PreparedRestore {
 /// archive cannot be unpacked or contains an unsafe path, or if `manifest.json`
 /// is missing, malformed, or uses an unsupported schema version.
 pub fn prepare(options: &RestoreOptions) -> Result<PreparedRestore> {
+    prepare_with_progress(options, &NoopProgress, &CancelToken::new())
+}
+
+/// Extracts and verifies an archive while streaming
+/// [`ProgressPhase::ExtractingArchive`] and [`ProgressPhase::VerifyingChecksums`]
+/// events, supporting cooperative cancellation via `cancel`.
+///
+/// # Errors
+///
+/// Returns [`Error::Cancelled`] if `cancel` is triggered, or an error if
+/// extraction or manifest parsing fails.
+pub fn prepare_with_progress(
+    options: &RestoreOptions,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<PreparedRestore> {
+    cancel.check()?;
     let staging = tempfile::tempdir().context("failed to create an extraction directory")?;
 
-    packager::unpack(&options.archive_path, staging.path())?;
+    packager::unpack_with_progress(&options.archive_path, staging.path(), sink, cancel)?;
 
     let manifest = Manifest::read_from(&staging.path().join(manifest::MANIFEST_FILE_NAME))?;
-    let issues = manifest.verify_files(staging.path())?;
+    let issues = manifest.verify_files_with_progress(staging.path(), sink, cancel)?;
 
     let files = plan_files(&manifest, staging.path(), options)?;
     let packages = plan_packages(&manifest, staging.path());
@@ -894,5 +1001,40 @@ mod tests {
         fs::write(&fake, "bukan arsip").unwrap();
 
         assert!(prepare(&options(&fake, dir.path())).is_err());
+    }
+
+    #[test]
+    fn prepare_and_apply_stream_ordered_progress_phases() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let options = options(&archive, target.path());
+        let phases = std::sync::Mutex::new(Vec::new());
+        let cancel = CancelToken::new();
+
+        let record = |event: &ProgressEvent| {
+            let mut guard = phases.lock().unwrap();
+            if guard.last() != Some(&event.phase) {
+                guard.push(event.phase);
+            }
+        };
+
+        let prepared = prepare_with_progress(&options, &record, &cancel).unwrap();
+        let runner = FakeRunner::new().ok("").ok("v1.29.279.0").ok("");
+        let report = prepared
+            .apply_with_progress(&options, &runner, &record, &cancel)
+            .unwrap();
+
+        assert_eq!(report.files_written, 2);
+        assert_eq!(
+            *phases.lock().unwrap(),
+            vec![
+                ProgressPhase::ExtractingArchive,
+                ProgressPhase::VerifyingChecksums,
+                ProgressPhase::RestoringFiles,
+                ProgressPhase::RestoringWifi,
+                ProgressPhase::RestoringApps,
+                ProgressPhase::Completed,
+            ]
+        );
     }
 }
