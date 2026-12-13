@@ -81,7 +81,7 @@ fn run_restore(
     let request_elevate = command.elevate;
     let options = command.into_options()?;
 
-    let needs_system_privileges = !dry_run && (options.selection.apps || options.selection.wifi);
+    let needs_system_privileges = !dry_run && options.selection.any_requires_admin();
 
     if needs_system_privileges && !elevation::is_elevated(runner) {
         if request_elevate {

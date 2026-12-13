@@ -92,11 +92,18 @@ wizard are implemented, serializable, and verified:
 | 4 | Full `serde` (`Serialize` / `Deserialize`) across all options, plans, reports & `ErrorInfo` | done | `error.rs`, `capture.rs`, `restore.rs`, `packager.rs`, `manifest.rs`, `scanner.rs` |
 | 5 | `lemmigrate estimate` subcommand & TTY-aware `TerminalProgress` in CLI | done | `crates/cli/src/args.rs`, `report.rs`, `lib.rs` |
 
-### Phase 2B — Desktop Wizard UI (`crates/gui` — Tauri v2 + React + Tailwind CSS) — NEXT
+### Phase 2B — Desktop Wizard UI (`crates/gui` — Tauri v2 + Svelte 5 + Tailwind CSS v4) — CODE COMPLETE
 
-- Scaffold `crates/gui` (`src-tauri` + React/TypeScript frontend).
-- Build the macOS Migration Assistant-style multi-step wizard:
-  1. Mode selection (*Backup This PC* vs *Restore onto This PC*)
-  2. Category & folder checklist with live size calculation (`estimate_source` / `packager::inspect`)
-  3. Determinate progress bar, active item indicator, cancel button (`CancelToken`), and clear error log (`ErrorInfo`)
-  4. Completion summary screen
+Chose **Svelte 5 + Tailwind CSS v4** over React for a lighter compiled bundle
+(no virtual DOM overhead) with first-class WCAG 2.1 AA accessibility:
+
+| # | Area | Status | Key Modules / Files |
+|---|------|--------|---------------------|
+| 1 | Tauri v2 backend, ACL capabilities & official brand icons (`logos/`) | done | `crates/gui/Cargo.toml`, `tauri.conf.json`, `capabilities/default.json`, `icons/` |
+| 2 | Thread-safe `MigrationState` (`ActiveJobGuard` RAII + `CancelToken`) & async streaming commands | done | `crates/gui/src/state.rs`, `commands.rs`, `lib.rs` |
+| 3 | Modular capability catalog & frontend plugin registry (`MOD.01`..`MOD.03`, `OP.01`..`OP.02`) | done | `crates/core/src/modules.rs`, `crates/gui/ui/src/lib/modules.ts`, `components/primitives/` |
+| 4 | Swiss Technical Operational UI (`SYS.MIG //`), Brand Guidelines v1.0 palette, offline `Bebas` font & `Light`/`Dark`/`Auto` theme toggle | done | `crates/gui/ui/src/app.css`, `lib/theme.ts`, `public/fonts/Bebas-Regular.ttf`, `public/logo.png` |
+| 5 | Bilingual (`ID` / `EN`) WCAG-accessible 4-step Migration Assistant wizard | done | `crates/gui/ui/src/lib/i18n.ts`, `App.svelte`, `src/components/*.svelte` |
+
+#### Remaining sign-off for Phase 2B (v0.2)
+- Multi-PC real-world testing (`npm run tauri:dev` or `npm run tauri:build` installer across source & target Windows laptops).

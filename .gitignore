@@ -5,3 +5,8 @@
 # Local capture output and sandbox staging
 *.lmg
 /sandbox/.run/
+
+# GUI frontend dependencies & generated bundle
+node_modules/
+/crates/gui/ui/dist/*
+!/crates/gui/ui/dist/index.html

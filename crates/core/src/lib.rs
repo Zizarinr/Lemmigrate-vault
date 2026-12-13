@@ -35,6 +35,7 @@ pub mod error;
 pub mod estimate;
 pub mod hasher;
 pub mod manifest;
+pub mod modules;
 pub mod packager;
 pub mod process;
 pub mod progress;
@@ -52,6 +53,7 @@ pub use estimate::{
     estimate_source_with_progress, standard_profile_paths,
 };
 pub use manifest::{FileEntry, Manifest, SCHEMA_VERSION, VerificationIssue};
+pub use modules::{ModuleDescriptor, ModuleId};
 pub use packager::{
     ArchiveSummary, FolderSummary, PackSummary, inspect, pack, pack_with_progress, read_manifest,
     unpack, unpack_with_progress,

@@ -7,11 +7,12 @@ verified dry run and optional single-prompt UAC elevation.
 
 Written in Rust. No runtime, no installer, one executable.
 
-> **Status: v0.1 release candidate (Phase 1 feature-complete).** Run the
-> automated [Windows Sandbox verification harness](sandbox/README.md) on a host
-> with Windows Sandbox (or a fresh Windows VM) to execute the clean-machine
-> restore check. Treat `.lmg` archives as a migration convenience, **not** as
-> your only backup.
+> **Status: v0.2 development (CLI + Desktop GUI Wizard).** Both the CLI
+> (`lemmigrate`) and the accessible Tauri v2 + Svelte 5 Migration Assistant
+> desktop wizard (`lemmigrate-gui`) are built on top of `lemmigrate-core`. Run
+> the automated [Windows Sandbox verification harness](sandbox/README.md) to
+> validate clean-machine restores. Treat `.lmg` archives as a migration
+> convenience, **not** as your only backup.
 
 ---
 
@@ -49,11 +50,31 @@ SHA-256 digest for every entry, so restore refuses to touch a corrupted archive.
 
 ## Build
 
+### CLI (`lemmigrate.exe`)
+
 ```powershell
-cargo build --release --locked
+cargo build -p lemmigrate-cli --release
 ```
 
-The binary lands at `target\release\lemmigrate.exe`.
+The CLI binary lands at `target\release\lemmigrate.exe`.
+
+### Desktop GUI Wizard (`lemmigrate-gui.exe`)
+
+Requires Node.js 20+ and the Microsoft Edge WebView2 runtime (preinstalled on Windows 11):
+
+```powershell
+cd crates\gui\ui
+npm install
+
+# Development window with hot reload:
+npm run tauri:dev
+
+# Or preview UI in a standard browser with simulated data:
+npm run dev
+
+# Production installer (.msi / NSIS .exe) & release binary:
+npm run tauri:build
+```
 
 > If `cargo` is not on your `PATH`, prefix it:
 > `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`
@@ -243,8 +264,9 @@ backup.lmg
 
 ```
 crates/core/   engine: typed Error, manifest, hashing, winget, wifi, wallpaper,
-               elevation, packaging, inspection, capture and restore orchestration
+               elevation, estimate, progress, packaging, capture and restore
 crates/cli/    the `lemmigrate` CLI library + binary: argument parsing and reports
+crates/gui/    the `lemmigrate-gui` desktop wizard (Tauri v2 + Svelte 5 + Tailwind v4)
 sandbox/       automated Windows Sandbox (.wsb) & VM clean-restore test harness
 ```
 
@@ -256,8 +278,8 @@ through `CommandRunner`. Strict workspace lints (`missing_docs`,
 
 ## Roadmap
 
-- **v0.1** — Core engine, CLI (`capture`, `inspect`, `restore`), Sandbox harness *(current)*
-- **v0.2** — Desktop GUI wizard (Tauri v2 + React, macOS Migration Assistant UX)
+- **v0.1** — Core engine, CLI (`estimate`, `capture`, `inspect`, `restore`), Sandbox harness *(done)*
+- **v0.2** — Accessible desktop GUI wizard (Tauri v2 + Svelte 5 + Tailwind CSS, ID/EN) *(current)*
 - **v0.3** — Direct laptop-to-laptop transfer over LAN (mDNS + PIN + TLS/Noise)
 - **v1.0** — Signed installer, CI/CD, `winget` distribution
 

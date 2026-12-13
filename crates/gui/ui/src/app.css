@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+/* Enable class-based dark mode switching (.dark on <html>) */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Bundled offline condensed display font (Brand Guidelines §2A — Bebas Neue) */
+@font-face {
+  font-family: "Bebas Neue";
+  src:
+    local("Bebas Neue"),
+    local("Bebas"),
+    url("/fonts/Bebas-Regular.ttf") format("truetype");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ==========================================================================
+   LEMMIGRATE DESIGN SYSTEM v1.0 — SYS.MIG // SWISS TECHNICAL OPERATIONAL
+   Brand Palette:
+   - Lemming Green   #4FA860 (Primary Mascot & Core Brand Green)
+   - Fresh Mint      #8CD488 (Mascot Highlight & UI Active State)
+   - Swiss Deep Navy #1A2D3C (Primary Typography & Dark UI Elements)
+   - Data Blue       #0078D4 (Cable, Connectors & Transfer Flow)
+   - Operational Red #E53935 (Status Accents & Critical Alerts)
+   - Technical White #F7F9F6 (Canvas & UI Background Base)
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+  --lmg-bg: #f7f9f6;
+  --lmg-surface: #ffffff;
+  --lmg-surface-muted: #edf1eb;
+  --lmg-ink: #1a2d3c;
+  --lmg-ink-muted: #455a6c;
+  --lmg-border: #c5d1d8;
+  --lmg-border-strong: #1a2d3c;
+  --lmg-grid: rgba(26, 45, 60, 0.055);
+
+  --lmg-green: #4fa860;
+  --lmg-green-strong: #2d7d3e;
+  --lmg-mint: #8cd488;
+  --lmg-mint-surface: #e6f5e5;
+  --lmg-blue: #0078d4;
+  --lmg-blue-surface: #e5f2fc;
+  --lmg-red: #e53935;
+  --lmg-red-surface: #fdeaea;
+
+  font-family: "Segoe UI Variable", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+}
+
+:root.dark {
+  color-scheme: dark;
+  --lmg-bg: #0e1821;
+  --lmg-surface: #1a2d3c;
+  --lmg-surface-muted: #13222e;
+  --lmg-ink: #f7f9f6;
+  --lmg-ink-muted: #a9becd;
+  --lmg-border: #2c465b;
+  --lmg-border-strong: #8cd488;
+  --lmg-grid: rgba(140, 212, 136, 0.048);
+
+  --lmg-green: #4fa860;
+  --lmg-green-strong: #8cd488;
+  --lmg-mint: #8cd488;
+  --lmg-mint-surface: rgba(79, 168, 96, 0.18);
+  --lmg-blue: #3ba3f8;
+  --lmg-blue-surface: rgba(0, 120, 212, 0.22);
+  --lmg-red: #ff5c58;
+  --lmg-red-surface: rgba(229, 57, 53, 0.2);
+}
+
+body {
+  background-color: var(--lmg-bg);
+  color: var(--lmg-ink);
+  /* Swiss architectural drafting grid background */
+  background-image:
+    linear-gradient(to right, var(--lmg-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--lmg-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Primary Display Typography (Section 2A: Bebas Neue — Bold / Condensed) */
+.font-display {
+  font-family: "Bebas Neue", "Bahnschrift", "Franklin Gothic Medium", sans-serif;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.08;
+}
+
+/* System Telemetry & File Path Monospace (Section 2B: Metadata / Telemetry) */
+.font-telemetry {
+  font-family: "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Reusable Swiss technical surface classes */
+.lmg-panel {
+  background-color: var(--lmg-surface);
+  border: 1px solid var(--lmg-border);
+}
+
+.lmg-panel-muted {
+  background-color: var(--lmg-surface-muted);
+  border: 1px solid var(--lmg-border);
+}
+
+.lmg-hairline-b {
+  border-bottom: 1px solid var(--lmg-border);
+}
+
+/* High-contrast keyboard focus ring across Light, Dark, and Windows High Contrast modes */
+:focus-visible {
+  outline: 2.5px solid var(--lmg-blue) !important;
+  outline-offset: 2px !important;
+}
+
+/* Respect Windows reduced-motion accessibility settings */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

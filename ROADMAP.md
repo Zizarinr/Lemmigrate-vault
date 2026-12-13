@@ -7,7 +7,7 @@
 - **Exit Criteria:** Sukses capture di host & restore bersih di Windows Sandbox / VM.
 
 ## Phase 2: Desktop GUI MVP (v0.2)
-- Tambah `crates/gui` pakai **Tauri v2 + React + Tailwind CSS**.
+- Tambah `crates/gui` pakai **Tauri v2 + Svelte 5 + Tailwind CSS v4** (lebih ringan dari React, aksesibel WCAG AA, dwibahasa ID/EN).
 - UI Wizard ala macOS Migration Assistant:
   1. Pilih Mode (Backup Laptop Lama / Restore Laptop Baru).
   2. Checklist item (Apps, Folders, Settings) + estimasi total ukuran.
