@@ -8,5 +8,4 @@
 
 # GUI frontend dependencies & generated bundle
 node_modules/
-/crates/gui/ui/dist/*
-!/crates/gui/ui/dist/index.html
+/crates/gui/ui/dist/

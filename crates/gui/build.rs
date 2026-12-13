@@ -6,8 +6,13 @@
 
 fn main() {
     let dist = std::path::Path::new("ui/dist");
-    if !dist.exists() {
+    let index = dist.join("index.html");
+    if !index.exists() {
         let _ = std::fs::create_dir_all(dist);
+        let _ = std::fs::write(
+            &index,
+            "<!doctype html><html><head><meta charset=\"UTF-8\"><title>Lemmigrate</title></head><body></body></html>\n",
+        );
     }
     tauri_build::build();
 }
