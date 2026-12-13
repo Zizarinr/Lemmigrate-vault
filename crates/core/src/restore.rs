@@ -332,6 +332,12 @@ impl PreparedRestore {
                 Vec::new(),
             ));
         }
+        if !wifi::is_available(runner) {
+            return Ok((
+                StepStatus::Skipped("no wireless adapter on this machine".to_string()),
+                Vec::new(),
+            ));
+        }
 
         let folder = manifest::resolve_under(self.staging.path(), wifi::ARCHIVE_DIR);
         let profiles = match wifi::profiles_in(&folder) {
@@ -550,6 +556,9 @@ mod tests {
     const WIFI_OUTPUT: &str =
         "Interface profile \"Home\" is saved in file \".\\Wi-Fi-Home.xml\"\r\n";
 
+    const WLAN_INTERFACE_OUT: &str =
+        "    GUID                   : 4961bc89-298f-4834-85bd-c5f9f4fbdf9c\r\n";
+
     fn profile_xml(name: &str) -> String {
         format!("<?xml version=\"1.0\"?>\n<WLANProfile><name>{name}</name></WLANProfile>")
     }
@@ -674,8 +683,12 @@ mod tests {
         let options = options(&archive, target.path());
 
         let prepared = prepare(&options).unwrap();
-        // netsh add profile (user=all), winget --version, winget import.
-        let runner = FakeRunner::new().ok("").ok("v1.29.279.0").ok("");
+        // netsh show interfaces, netsh add profile (user=all), winget --version, winget import.
+        let runner = FakeRunner::new()
+            .ok(WLAN_INTERFACE_OUT)
+            .ok("")
+            .ok("v1.29.279.0")
+            .ok("");
         let report = prepared.apply(&options, &runner).unwrap();
 
         assert_eq!(report.files_written, 2);
@@ -826,6 +839,7 @@ mod tests {
         let prepared = prepare(&options).unwrap();
         // Both `user=all` and `user=current` fail on the corrupt profile; winget still runs.
         let runner = FakeRunner::new()
+            .ok(WLAN_INTERFACE_OUT)
             .fail(1, "The profile is not valid.")
             .fail(1, "The profile is not valid.")
             .ok("v1.29.279.0")
@@ -850,6 +864,7 @@ mod tests {
         let prepared = prepare(&options).unwrap();
         // `user=all` denied, `user=current` succeeds, then winget runs.
         let runner = FakeRunner::new()
+            .ok(WLAN_INTERFACE_OUT)
             .fail(1, "Access is denied.")
             .ok("")
             .ok("v1.29.279.0")
@@ -868,6 +883,7 @@ mod tests {
 
         let prepared = prepare(&options).unwrap();
         let runner = FakeRunner::new()
+            .ok(WLAN_INTERFACE_OUT)
             .ok("") // netsh add profile
             .fail(9009, "'winget' is not recognized");
         let report = prepared.apply(&options, &runner).unwrap();
@@ -875,6 +891,31 @@ mod tests {
         assert!(matches!(report.apps, StepStatus::Skipped(_)));
         assert!(report.apps.detail().contains("not available"));
         assert_eq!(report.files_written, 2, "files still restored");
+    }
+
+    #[test]
+    fn restore_skips_wifi_cleanly_on_a_machine_without_a_wireless_adapter() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+        let options = options(&archive, target.path());
+
+        let prepared = prepare(&options).unwrap();
+        let runner = FakeRunner::new()
+            .ok("There is no wireless interface on the system.\r\n")
+            .ok("v1.29.279.0")
+            .ok("");
+        let report = prepared.apply(&options, &runner).unwrap();
+
+        assert_eq!(
+            report.wifi,
+            StepStatus::Skipped("no wireless adapter on this machine".to_string())
+        );
+        assert!(
+            report.wifi_failures.is_empty(),
+            "missing hardware must skip cleanly without failure errors"
+        );
+        assert_eq!(report.files_written, 2);
+        assert!(report.apps.is_done());
     }
 
     const PNG: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -966,7 +1007,14 @@ mod tests {
         assert_eq!(prepared.plan().wallpaper, None);
         assert_eq!(
             prepared
-                .apply(&options, &FakeRunner::new().ok("").ok("v1").ok(""))
+                .apply(
+                    &options,
+                    &FakeRunner::new()
+                        .ok(WLAN_INTERFACE_OUT)
+                        .ok("")
+                        .ok("v1")
+                        .ok("")
+                )
                 .unwrap()
                 .wallpaper,
             StepStatus::Skipped("the archive has no wallpaper".to_string())
@@ -1019,7 +1067,11 @@ mod tests {
         };
 
         let prepared = prepare_with_progress(&options, &record, &cancel).unwrap();
-        let runner = FakeRunner::new().ok("").ok("v1.29.279.0").ok("");
+        let runner = FakeRunner::new()
+            .ok(WLAN_INTERFACE_OUT)
+            .ok("")
+            .ok("v1.29.279.0")
+            .ok("");
         let report = prepared
             .apply_with_progress(&options, &runner, &record, &cancel)
             .unwrap();

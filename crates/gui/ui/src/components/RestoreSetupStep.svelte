@@ -64,7 +64,7 @@
     try {
       const result = await inspectArchive(path.trim());
       summary = result;
-      selection = defaultSelectionForArchive(result);
+      selection = defaultSelectionForArchive(result, envInfo);
     } catch (err) {
       inspectError = normalizeError(err);
     } finally {
@@ -241,12 +241,18 @@
 
         {#each SYSTEM_MODULES as mod (mod.id)}
           {@const present = mod.isPresentInArchive(summary)}
+          {@const hostSupported = mod.isAvailableOnTarget(envInfo)}
           <ModuleRow
             code={mod.code}
             title={mod.restoreLabel(copy, summary)}
-            metric={mod.requiresAdminOnRestore && present ? "ADMIN" : null}
+            subtitle={present && !hostSupported ? mod.targetUnavailableNote(copy) : ""}
+            metric={!hostSupported && present
+              ? "NO HW"
+              : mod.requiresAdminOnRestore && present
+                ? "ADMIN"
+                : null}
             checked={selection[mod.id]}
-            disabled={!present}
+            disabled={!present || !hostSupported}
             onToggle={(next) => {
               selection = { ...selection, [mod.id]: next };
             }}

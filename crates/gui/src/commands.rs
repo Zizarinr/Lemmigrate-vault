@@ -18,7 +18,9 @@ use lemmigrate_core::packager::{self, ARCHIVE_EXTENSION, ArchiveSummary};
 use lemmigrate_core::process::{CommandRunner as _, SystemRunner};
 use lemmigrate_core::progress::ProgressEvent;
 use lemmigrate_core::restore::{self, OverwritePolicy, RestoreOptions, RestorePlan, RestoreReport};
-use lemmigrate_core::{DEFAULT_USER_DIRS, ErrorInfo, ModuleDescriptor, elevation, modules};
+use lemmigrate_core::{
+    DEFAULT_USER_DIRS, ErrorInfo, ModuleDescriptor, elevation, modules, wifi, winget,
+};
 
 use crate::state::MigrationState;
 
@@ -31,6 +33,10 @@ pub struct EnvironmentInfo {
     pub source_os: String,
     /// Whether the GUI process currently holds an Administrator token.
     pub is_elevated: bool,
+    /// Whether `winget` is installed and callable on this host.
+    pub winget_available: bool,
+    /// Whether Windows reports at least one wireless network interface on this host.
+    pub wifi_available: bool,
     /// Canonical list of standard user profile folder names.
     pub default_folders: Vec<String>,
     /// Registered migration modules advertised by `lemmigrate-core`.
@@ -95,6 +101,8 @@ pub async fn get_environment_info() -> Result<EnvironmentInfo, ErrorInfo> {
             user_profile: home.display().to_string(),
             source_os: capture::detect_source_os(&runner),
             is_elevated: elevation::is_elevated(&runner),
+            winget_available: winget::is_available(&runner),
+            wifi_available: wifi::is_available(&runner),
             default_folders: DEFAULT_USER_DIRS
                 .iter()
                 .map(|&name| name.to_string())

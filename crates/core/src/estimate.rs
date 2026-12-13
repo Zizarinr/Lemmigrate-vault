@@ -48,6 +48,8 @@ pub struct SourceEstimate {
     pub is_elevated: bool,
     /// Whether `winget` is installed and callable.
     pub winget_available: bool,
+    /// Whether Windows reports at least one wireless network adapter (`wlansvc` + WLAN NIC).
+    pub wifi_available: bool,
     /// Names of saved Wi-Fi profiles (queried via `netsh wlan show profiles`
     /// without exporting plaintext passwords).
     pub wifi_profiles: Vec<String>,
@@ -192,7 +194,12 @@ pub fn estimate_source_with_progress(
     let source_os = capture::detect_source_os(runner);
     let is_elevated = elevation::is_elevated(runner);
     let winget_available = winget::is_available(runner);
-    let wifi_profiles = wifi::list_saved_profiles(runner).unwrap_or_default();
+    let wifi_available = wifi::is_available(runner);
+    let wifi_profiles = if wifi_available {
+        wifi::list_saved_profiles(runner).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
     let (wallpaper_path, wallpaper_bytes) = match wallpaper::current_path(runner) {
         Ok(Some(path)) if path.is_file() => {
@@ -226,6 +233,7 @@ pub fn estimate_source_with_progress(
         source_os,
         is_elevated,
         winget_available,
+        wifi_available,
         wifi_profiles,
         wallpaper_path,
         wallpaper_bytes,
@@ -272,11 +280,12 @@ mod tests {
         fs::write(&paper, b"12345678").unwrap();
 
         // Sequence: `cmd /c ver`, `net session`, `winget --version`,
-        // `netsh wlan show profiles`, `reg query ... WallPaper`.
+        // `netsh wlan show interfaces`, `netsh wlan show profiles`, `reg query ... WallPaper`.
         let runner = FakeRunner::new()
             .ok("Microsoft Windows [Version 10.0.26200.7171]")
             .fail(2, "Access is denied.")
             .ok("v1.9.25180")
+            .ok("    GUID                   : 4961bc89-298f-4834-85bd-c5f9f4fbdf9c\r\n")
             .ok("    All User Profile     : HomeWiFi\r\n    All User Profile     : Office\r\n")
             .ok(&format!(
                 "    WallPaper    REG_SZ    {}\r\n",
@@ -289,6 +298,7 @@ mod tests {
         assert_eq!(summary.source_os, "Windows 11 (build 26200)");
         assert!(!summary.is_elevated);
         assert!(summary.winget_available);
+        assert!(summary.wifi_available);
         assert_eq!(summary.wifi_profiles, vec!["HomeWiFi", "Office"]);
         assert_eq!(summary.wallpaper_path.as_deref(), Some(paper.as_path()));
         assert_eq!(summary.wallpaper_bytes, 8);

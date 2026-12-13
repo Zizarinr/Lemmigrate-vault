@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result, ResultExt as _};
-use crate::process::CommandRunner;
+use crate::process::{CommandOutput, CommandRunner};
 
 /// The executable we drive.
 const PROGRAM: &str = "netsh";
@@ -30,6 +30,51 @@ pub struct Profile {
     pub name: String,
     /// Path of the profile XML.
     pub path: PathBuf,
+}
+
+/// Returns `true` if Windows reports at least one wireless network interface
+/// via `netsh wlan show interfaces` (and `wlansvc` is running).
+///
+/// `netsh` prints localised labels, so rather than matching English prose this
+/// checks for a canonical `8-4-4-4-12` hexadecimal interface `GUID` on any
+/// `" : "` row — emitted in every Windows locale whenever a WLAN adapter is
+/// present (even while disconnected or radio-off), and absent on Ethernet-only
+/// desktop PCs or when `wlansvc` is stopped.
+#[must_use]
+pub fn is_available(runner: &dyn CommandRunner) -> bool {
+    runner
+        .run(
+            PROGRAM,
+            &[
+                OsString::from("wlan"),
+                OsString::from("show"),
+                OsString::from("interfaces"),
+            ],
+        )
+        .ok()
+        .filter(CommandOutput::success)
+        .is_some_and(|output| has_interface_guid(&output.stdout))
+}
+
+/// Scans `netsh wlan show interfaces` stdout for at least one interface GUID.
+#[must_use]
+fn has_interface_guid(stdout: &str) -> bool {
+    stdout.lines().any(|line| {
+        line.split_once(" : ")
+            .is_some_and(|(_label, value)| is_guid(value.trim()))
+    })
+}
+
+/// Checks whether `value` has the canonical 36-byte `8-4-4-4-12` hex UUID shape.
+#[must_use]
+fn is_guid(value: &str) -> bool {
+    if value.len() != 36 {
+        return false;
+    }
+    value.bytes().enumerate().all(|(idx, byte)| match idx {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => byte.is_ascii_hexdigit(),
+    })
 }
 
 /// Runs `netsh wlan show profiles` to list saved network names without
@@ -615,5 +660,32 @@ mod tests {
 
         assert_eq!(names, vec!["HomeNetwork", "Kantor : 5GHz"]);
         assert_eq!(runner.command_lines(), vec!["netsh wlan show profiles"]);
+    }
+
+    #[test]
+    fn is_available_detects_wireless_interface_guid_even_when_disconnected() {
+        let stdout = "\r\n\
+            There is 1 interface on the system:\r\n\
+            \r\n\
+                Name                   : Wi-Fi\r\n\
+                Description            : Intel(R) Wi-Fi 6 AX203\r\n\
+                GUID                   : 4961bc89-298f-4834-85bd-c5f9f4fbdf9c\r\n\
+                State                  : disconnected\r\n";
+
+        let runner = FakeRunner::new().ok(stdout);
+        assert!(is_available(&runner));
+        assert_eq!(runner.command_lines(), vec!["netsh wlan show interfaces"]);
+    }
+
+    #[test]
+    fn is_available_returns_false_on_desktop_without_wireless_hardware_or_service() {
+        let no_hw = FakeRunner::new().ok("There is no wireless interface on the system.\r\n");
+        assert!(!is_available(&no_hw));
+
+        let stopped = FakeRunner::new().fail(
+            1,
+            "The Wireless AutoConfig Service (wlansvc) is not running.",
+        );
+        assert!(!is_available(&stopped));
     }
 }

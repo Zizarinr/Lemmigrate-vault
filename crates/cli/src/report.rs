@@ -38,7 +38,9 @@ pub fn format_estimate(estimate: &SourceEstimate) -> String {
     };
     let _ = writeln!(out, "  apps       {apps_status}");
 
-    if estimate.wifi_profiles.is_empty() {
+    if !estimate.wifi_available {
+        let _ = writeln!(out, "  wi-fi      unavailable (no wireless adapter)");
+    } else if estimate.wifi_profiles.is_empty() {
         let _ = writeln!(out, "  wi-fi      0 saved profile(s)");
     } else {
         let _ = writeln!(

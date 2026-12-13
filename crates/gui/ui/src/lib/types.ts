@@ -29,6 +29,8 @@ export interface EnvironmentInfo {
   user_profile: string;
   source_os: string;
   is_elevated: boolean;
+  winget_available: boolean;
+  wifi_available: boolean;
   default_folders: string[];
   modules: ModuleDescriptor[];
 }
@@ -46,6 +48,7 @@ export interface SourceEstimate {
   source_os: string;
   is_elevated: boolean;
   winget_available: boolean;
+  wifi_available: boolean;
   wifi_profiles: string[];
   wallpaper_path: string | null;
   wallpaper_bytes: number;

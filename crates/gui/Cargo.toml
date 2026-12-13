@@ -15,14 +15,17 @@ name = "lemmigrate-gui"
 path = "src/main.rs"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "~2.6", features = [] }
 
 [dependencies]
 lemmigrate-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
+# Minor versions are pinned with `~` in lockstep with `ui/package.json`
+# (`@tauri-apps/api` and `@tauri-apps/plugin-dialog`) because Tauri CLI enforces
+# identical `major.minor` releases across Rust crates and NPM packages.
+tauri = { version = "~2.11", features = [] }
+tauri-plugin-dialog = "~2.7"
 
 [lints]
 workspace = true

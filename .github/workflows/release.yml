@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Tag version to build and publish (e.g. v0.2.0-beta.1)"
+        required: true
+        default: "v0.2.0-beta.1"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release (x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/gui/ui/package-lock.json
+
+      - name: Install frontend dependencies & verify UI
+        working-directory: crates/gui/ui
+        run: |
+          npm ci
+          npm run check
+
+      - name: Run workspace test suite before packaging
+        run: cargo test --workspace
+
+      - name: Build standalone CLI binary (lemmigrate.exe)
+        run: cargo build -p lemmigrate-cli --release
+
+      - name: Build Tauri Desktop GUI installers (.msi & NSIS .exe)
+        working-directory: crates/gui/ui
+        run: npm run tauri:build
+
+      - name: Stage release artifacts and generate SHA-256 checksums
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag_name || github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = New-Item -ItemType Directory -Path "release-assets" -Force
+
+          # Copy Windows GUI installers (.msi & NSIS setup .exe)
+          Get-ChildItem -Path "target/release/bundle/msi/*.msi" | Copy-Item -Destination $dist
+          Get-ChildItem -Path "target/release/bundle/nsis/*.exe" | Copy-Item -Destination $dist
+
+          # Package portable CLI zip
+          $cliStage = New-Item -ItemType Directory -Path "cli-stage" -Force
+          Copy-Item "target/release/lemmigrate.exe" -Destination $cliStage
+          Copy-Item "README.md" -Destination $cliStage
+          $cliZip = Join-Path $dist "lemmigrate-cli-$($env:RELEASE_TAG)-windows-x64.zip"
+          Compress-Archive -Path "$cliStage/*" -DestinationPath $cliZip -Force
+
+          # Write SHA256SUMS.txt covering every published binary/installer
+          $hashes = Get-ChildItem -Path $dist -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $hashes | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding UTF8
+          Get-Content (Join-Path $dist "SHA256SUMS.txt")
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
+          name: "Lemmigrate ${{ github.event.inputs.tag_name || github.ref_name }}"
+          generate_release_notes: true
+          # Automatically mark 0.x.y MVP tags and -alpha/-beta/-rc tags as Pre-release (non-stable).
+          prerelease: ${{ contains(github.event.inputs.tag_name || github.ref_name, '-') || startsWith(github.event.inputs.tag_name || github.ref_name, 'v0.') }}
+          files: release-assets/*

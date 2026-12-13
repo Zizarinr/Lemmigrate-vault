@@ -13,6 +13,7 @@ import type { Copy } from "./i18n";
 import type {
   ArchiveSummary,
   CaptureReport,
+  EnvironmentInfo,
   ModuleId,
   RestorePlan,
   RestoreReport,
@@ -65,6 +66,8 @@ export interface SystemModulePlugin {
   backupBytes: (estimate: SourceEstimate | null) => number;
   backupWarning: (copy: Copy, selected: boolean) => string | null;
   isPresentInArchive: (summary: ArchiveSummary) => boolean;
+  isAvailableOnTarget: (env: EnvironmentInfo | null) => boolean;
+  targetUnavailableNote: (copy: Copy) => string;
   restoreLabel: (copy: Copy, summary: ArchiveSummary) => string;
   summaryTitle: (copy: Copy) => string;
   captureStatus: (report: CaptureReport) => StepStatus;
@@ -86,6 +89,8 @@ export const SYSTEM_MODULES: readonly SystemModulePlugin[] = [
     backupBytes: () => 0,
     backupWarning: () => null,
     isPresentInArchive: (sum) => sum.manifest.apps_included,
+    isAvailableOnTarget: (env) => (env ? env.winget_available : true),
+    targetUnavailableNote: (c) => c.backup.appsUnavailable,
     restoreLabel: (c, sum) =>
       sum.manifest.apps_included
         ? c.restore.appsToInstall(sum.packages.length)
@@ -99,20 +104,24 @@ export const SYSTEM_MODULES: readonly SystemModulePlugin[] = [
     id: "wifi",
     code: "MOD.02",
     requiresAdminOnRestore: true,
-    isAvailableOnSource: () => true,
-    defaultSelectedOnSource: (est) => est.wifi_profiles.length > 0,
+    isAvailableOnSource: (est) => (est ? est.wifi_available : true),
+    defaultSelectedOnSource: (est) => est.wifi_available && est.wifi_profiles.length > 0,
     backupTitle: (c) => c.backup.wifiLabel,
     backupSubtitle: (c, est) => {
+      if (est && !est.wifi_available) return c.backup.wifiUnavailable;
       const list = est?.wifi_profiles ?? [];
       const countText = c.backup.wifiProfilesCount(list.length);
       if (list.length === 0) return countText;
       const preview = list.slice(0, 4).join(", ") + (list.length > 4 ? "…" : "");
       return `${countText} — ${preview}`;
     },
-    backupMetric: (est) => (est ? `${est.wifi_profiles.length} SSID` : null),
+    backupMetric: (est) =>
+      est ? (est.wifi_available ? `${est.wifi_profiles.length} SSID` : "NO HW") : null,
     backupBytes: () => 0,
     backupWarning: (c, selected) => (selected ? c.backup.wifiNote : null),
     isPresentInArchive: (sum) => sum.manifest.wifi_included,
+    isAvailableOnTarget: (env) => (env ? env.wifi_available : true),
+    targetUnavailableNote: (c) => c.backup.wifiUnavailable,
     restoreLabel: (c, sum) =>
       sum.manifest.wifi_included
         ? c.restore.wifiToImport(sum.wifi_profile_count)
@@ -135,6 +144,8 @@ export const SYSTEM_MODULES: readonly SystemModulePlugin[] = [
     backupBytes: (est) => est?.wallpaper_bytes ?? 0,
     backupWarning: () => null,
     isPresentInArchive: (sum) => sum.wallpaper_entry !== null,
+    isAvailableOnTarget: () => true,
+    targetUnavailableNote: () => "",
     restoreLabel: (c, sum) =>
       `${c.summary.wallpaperRow} (${
         sum.wallpaper_entry ? c.restore.wallpaperIncluded : c.restore.notInArchive
@@ -162,10 +173,13 @@ export function defaultSelectionForEstimate(estimate: SourceEstimate): Selection
   return selection;
 }
 
-export function defaultSelectionForArchive(summary: ArchiveSummary): Selection {
+export function defaultSelectionForArchive(
+  summary: ArchiveSummary,
+  env: EnvironmentInfo | null = null,
+): Selection {
   const selection = createSelection(false);
   for (const mod of SYSTEM_MODULES) {
-    selection[mod.id] = mod.isPresentInArchive(summary);
+    selection[mod.id] = mod.isPresentInArchive(summary) && mod.isAvailableOnTarget(env);
   }
   return selection;
 }

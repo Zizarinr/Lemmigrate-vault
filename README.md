@@ -79,6 +79,15 @@ npm run tauri:build
 > If `cargo` is not on your `PATH`, prefix it:
 > `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`
 
+### Publishing a GitHub Pre-Release / Release
+
+Pushing any `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) on `windows-latest`, which runs the full workspace test suite, builds the Tauri `.msi` and NSIS `-setup.exe` installers plus the portable `lemmigrate.exe` CLI archive, generates `SHA256SUMS.txt`, and publishes a GitHub Release (automatically marked **Pre-release** for `v0.x.y` and `-alpha`/`-beta`/`-rc` tags):
+
+```powershell
+git tag v0.2.0-beta.1
+git push origin v0.2.0-beta.1
+```
+
 ## Test & Quality Gates
 
 ```powershell

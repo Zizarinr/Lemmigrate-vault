@@ -41,6 +41,7 @@ export interface Copy {
     appsAvailable: string;
     appsUnavailable: string;
     wifiLabel: string;
+    wifiUnavailable: string;
     wifiNote: string;
     wifiProfilesCount: (count: number) => string;
     wallpaperLabel: string;
@@ -163,6 +164,7 @@ export const DICTIONARY: Record<Locale, Copy> = {
       appsAvailable: "Siap diekspor lewat katalog Windows Package Manager",
       appsUnavailable: "winget tidak ditemukan di PC ini",
       wifiLabel: "Jaringan & Sandi Wi-Fi Tersimpan",
+      wifiUnavailable: "Modul / kartu Wi-Fi tidak ditemukan di PC ini",
       wifiNote: "Perhatian: Sandi Wi-Fi disimpan dalam teks biasa agar bisa langsung tersambung di laptop baru. Simpan file .lmg di tempat pribadi.",
       wifiProfilesCount: (n) => `${n} jaringan tersimpan`,
       wallpaperLabel: "Wallpaper Desktop Aktif",
@@ -297,6 +299,7 @@ export const DICTIONARY: Record<Locale, Copy> = {
       appsAvailable: "Ready to export via Windows Package Manager",
       appsUnavailable: "winget is not available on this PC",
       wifiLabel: "Saved Wi-Fi Networks & Keys",
+      wifiUnavailable: "No Wi-Fi adapter / WLAN module detected on this PC",
       wifiNote: "Heads up: Wi-Fi passwords are stored in plaintext so networks reconnect automatically. Keep the .lmg file private.",
       wifiProfilesCount: (n) => `${n} saved network(s)`,
       wallpaperLabel: "Current Desktop Wallpaper",

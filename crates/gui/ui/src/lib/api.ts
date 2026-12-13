@@ -40,6 +40,8 @@ export async function getEnvironmentInfo(): Promise<EnvironmentInfo> {
       user_profile: "C:\\Users\\DemoUser",
       source_os: "Windows 11 (build 26200)",
       is_elevated: false,
+      winget_available: true,
+      wifi_available: true,
       default_folders: ["Documents", "Desktop", "Pictures", "Music", "Videos", "Downloads"],
       modules: [
         { id: "apps", code: "MOD.01", archive_prefix: "apps/winget.json", requires_admin_on_restore: true, contains_sensitive_data: false },
@@ -69,6 +71,7 @@ export async function estimateMachine(
       source_os: "Windows 11 (build 26200)",
       is_elevated: false,
       winget_available: true,
+      wifi_available: true,
       wifi_profiles: ["Rumah_5GHz", "Kantor_Utama", "Tethering_HP"],
       wallpaper_path: "C:\\Users\\DemoUser\\AppData\\Roaming\\Microsoft\\Windows\\Themes\\TranscodedWallpaper",
       wallpaper_bytes: 1_420_800,
