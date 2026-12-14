@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logos/lemmigrate.png" alt="Lemmigrate — Windows Migration Assistant" width="320" />
+  <img src="logos/lemmigrate light.png" alt="Lemmigrate — Windows Migration Assistant" width="320" />
 </p>
 
 # Lemmigrate
