@@ -129,6 +129,18 @@ pub enum Error {
         detail: String,
     },
 
+    /// Cryptographic 6-digit PIN pairing or AEAD frame authentication failed.
+    PairingFailed {
+        /// Human-readable description of why pairing or authentication was rejected.
+        detail: String,
+    },
+
+    /// Direct LAN discovery or TCP transfer protocol failure.
+    Network {
+        /// Human-readable description of the network failure.
+        detail: String,
+    },
+
     /// Filesystem or stream I/O failure.
     Io(std::io::Error),
 
@@ -186,6 +198,8 @@ impl Error {
             Self::MissingCommandOutput { .. } => "missing_command_output",
             Self::CommandLaunch { .. } => "command_launch_failed",
             Self::CommandFailed { .. } => "command_failed",
+            Self::PairingFailed { .. } => "pairing_failed",
+            Self::Network { .. } => "network_error",
             Self::Io(_) => "io_error",
             Self::Json(_) => "json_error",
             Self::WalkDir(_) => "walkdir_error",
@@ -288,9 +302,10 @@ impl fmt::Display for Error {
                 f,
                 "refusing to restore: {issue_count} file(s) in the archive failed checksum verification"
             ),
-            Self::MissingManifest { detail } | Self::UnsafeArchivePath { detail } => {
-                f.write_str(detail)
-            }
+            Self::MissingManifest { detail }
+            | Self::UnsafeArchivePath { detail }
+            | Self::PairingFailed { detail }
+            | Self::Network { detail } => f.write_str(detail),
             Self::InvalidDigest {
                 relative_path,
                 digest,
@@ -343,7 +358,9 @@ impl std::error::Error for Error {
             | Self::NotADirectory { .. }
             | Self::MissingFile { .. }
             | Self::MissingCommandOutput { .. }
-            | Self::CommandFailed { .. } => None,
+            | Self::CommandFailed { .. }
+            | Self::PairingFailed { .. }
+            | Self::Network { .. } => None,
         }
     }
 }

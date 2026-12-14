@@ -177,7 +177,70 @@ export type ProgressPhase =
   | "restoring_wifi"
   | "restoring_wallpaper"
   | "restoring_apps"
+  | "waiting_for_peer"
+  | "sending_archive"
+  | "receiving_archive"
   | "completed";
+
+export interface DiscoveredPeer {
+  session_id: string;
+  device_name: string;
+  source_os: string;
+  addresses: string[];
+  port: number;
+  archive_bytes: number;
+}
+
+export interface SenderReady {
+  session_id: string;
+  pin: string;
+  bind_port: number;
+  local_ips: string[];
+  mdns_active: boolean;
+  archive_bytes: number;
+  archive_sha256: string;
+}
+
+export interface SendReport {
+  peer_addr: string;
+  archive_bytes: number;
+  bytes_streamed: number;
+  resumed_from_bytes: number;
+  archive_sha256: string;
+}
+
+export interface ReceiveReport {
+  output_path: string;
+  source_device: string;
+  source_os: string;
+  archive_bytes: number;
+  bytes_received: number;
+  resumed_from_bytes: number;
+  archive_sha256: string;
+}
+
+export interface LanSendRequest {
+  existing_archive_path: string | null;
+  directories: string[];
+  selection: Selection;
+  pin: string | null;
+  advertise_mdns: boolean;
+}
+
+export type LanSendEvent =
+  | { kind: "progress"; data: ProgressEvent }
+  | { kind: "ready"; data: SenderReady };
+
+export interface LanSendOutcome {
+  send_report: SendReport;
+  capture_report: CaptureReport | null;
+}
+
+export interface LanReceiveRequest {
+  peer_addr: string;
+  pin: string;
+  output_path: string | null;
+}
 
 export interface ProgressEvent {
   phase: ProgressPhase;
@@ -188,5 +251,6 @@ export interface ProgressEvent {
   current_item: string | null;
 }
 
-export type WizardMode = "backup" | "restore";
+export type WizardMode = "backup" | "restore" | "lan";
+export type LanRole = "send" | "receive";
 export type WizardStep = "welcome" | "setup" | "progress" | "summary";

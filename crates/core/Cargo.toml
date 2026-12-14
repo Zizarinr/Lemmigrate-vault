@@ -11,9 +11,14 @@ name = "lemmigrate_core"
 path = "src/lib.rs"
 
 [dependencies]
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+mdns-sd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+spake2.workspace = true
 tar.workspace = true
 # Staging for generated artifacts (winget.json, Wi-Fi XML) and for restore
 # extraction. User files are never staged — see `packager::pack_entries`.

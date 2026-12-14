@@ -212,3 +212,83 @@ fn restore_with_elevate_flag_triggers_single_uac_relaunch_when_not_admin() {
     let _ = PathBuf::from(&archive);
     let _ = restore::OverwritePolicy::SkipExisting;
 }
+
+#[test]
+fn direct_lan_send_and_receive_with_instant_restore() {
+    let old_home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(old_home.path().join("Documents")).unwrap();
+    fs::write(
+        old_home.path().join("Documents/lan-thesis.txt"),
+        "Transferred directly over SPAKE2 encrypted TCP without a flash drive!",
+    )
+    .unwrap();
+
+    // Capture source archive first so we can bind an ephemeral loopback port deterministically.
+    let source_archive = old_home.path().join("lan-source.lmg");
+    let cap_cli = Cli::try_parse_from([
+        "lemmigrate",
+        "capture",
+        "--out",
+        &source_archive.to_string_lossy(),
+        "--no-apps",
+        "--no-wifi",
+        "--no-wallpaper",
+    ])
+    .unwrap();
+    let Command::Capture(cap_cmd) = cap_cli.command else {
+        panic!("expected capture");
+    };
+    let cap_opts = Capture::into_options_with_home(cap_cmd, old_home.path()).unwrap();
+    let runner = IntegrationRunner::non_elevated();
+    capture::run(&cap_opts, &runner).unwrap();
+
+    // Spin up core LAN sender on 127.0.0.1:0 and drive `lemmigrate receive --restore` via CLI!
+    let mut send_opts = lemmigrate_core::network::SendOptions::new(
+        source_archive,
+        "847291".to_string(),
+        "Windows 11 (build 26200)".to_string(),
+    );
+    send_opts.bind_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    send_opts.advertise_mdns = false;
+
+    let (port_tx, port_rx) = std::sync::mpsc::channel();
+    let sender_thread = std::thread::spawn(move || {
+        lemmigrate_core::network::send_archive_with_progress(
+            &send_opts,
+            &|ready| {
+                let _ = port_tx.send(ready.bind_port);
+            },
+            &lemmigrate_core::NoopProgress,
+            &lemmigrate_core::CancelToken::new(),
+        )
+        .unwrap()
+    });
+
+    let port = port_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let new_home = tempfile::tempdir().unwrap();
+
+    let recv_cli = Cli::try_parse_from([
+        "lemmigrate",
+        "receive",
+        "--pin",
+        "847-291",
+        "--from",
+        &format!("127.0.0.1:{port}"),
+        "--restore",
+        "--to",
+        &new_home.path().to_string_lossy(),
+        "--no-apps",
+        "--no-wifi",
+        "--no-wallpaper",
+    ])
+    .unwrap();
+    lemmigrate_cli::execute(recv_cli, &runner, &[]).unwrap();
+    sender_thread.join().unwrap();
+
+    assert_eq!(
+        fs::read_to_string(new_home.path().join("Documents/lan-thesis.txt")).unwrap(),
+        "Transferred directly over SPAKE2 encrypted TCP without a flash drive!"
+    );
+}

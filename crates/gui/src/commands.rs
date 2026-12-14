@@ -6,7 +6,9 @@
 )]
 
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -14,6 +16,9 @@ use tauri::{AppHandle, State};
 
 use lemmigrate_core::capture::{self, CaptureOptions, CaptureReport, Selection};
 use lemmigrate_core::estimate::{self, FolderEstimate, SourceEstimate};
+use lemmigrate_core::network::{
+    self, DiscoveredPeer, ReceiveOptions, ReceiveReport, SendOptions, SendReport, SenderReady,
+};
 use lemmigrate_core::packager::{self, ARCHIVE_EXTENSION, ArchiveSummary};
 use lemmigrate_core::process::{CommandRunner as _, SystemRunner};
 use lemmigrate_core::progress::ProgressEvent;
@@ -85,6 +90,52 @@ pub enum RestoreOutcome {
         /// Final execution report.
         report: RestoreReport,
     },
+}
+
+/// Payload sent by the Direct LAN Transfer screen to broadcast/send from the Old PC.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanSendRequest {
+    /// Existing `.lmg` archive path to stream. When `None` or empty, captures
+    /// `directories` + `selection` into a temporary staging `.lmg` on the fly.
+    pub existing_archive_path: Option<String>,
+    /// Selected user directories when capturing on the fly.
+    pub directories: Vec<String>,
+    /// Selected system modules when capturing on the fly.
+    pub selection: Selection,
+    /// Optional explicit 6-digit PIN (auto-generated via CSPRNG when `None` or empty).
+    pub pin: Option<String>,
+    /// Whether to broadcast `_lemmigrate._tcp.local.` via mDNS.
+    pub advertise_mdns: bool,
+}
+
+/// Real-time event streamed over `Channel<LanSendEvent>` during [`start_lan_send`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum LanSendEvent {
+    /// Standard phase/byte progress snapshot.
+    Progress(ProgressEvent),
+    /// Emitted once the TCP port is bound and the 6-digit PIN + LAN IPs are ready.
+    Ready(SenderReady),
+}
+
+/// Final outcome returned when [`start_lan_send`] completes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanSendOutcome {
+    /// Summary of the completed encrypted TCP transfer.
+    pub send_report: SendReport,
+    /// Capture summary if the archive was built on the fly during this session.
+    pub capture_report: Option<CaptureReport>,
+}
+
+/// Payload sent by the Direct LAN Transfer screen to receive onto the New PC.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanReceiveRequest {
+    /// `IP:PORT` endpoint of the sender PC (from mDNS discovery or manual entry).
+    pub peer_addr: String,
+    /// 6-digit pairing PIN displayed on the sender PC.
+    pub pin: String,
+    /// Destination `.lmg` path (defaults to `%USERPROFILE%\Downloads\Lemmigrate-Transfer.lmg`).
+    pub output_path: Option<String>,
 }
 
 /// Queries basic host environment details for the Welcome screen.
@@ -268,6 +319,165 @@ pub async fn start_restore(
         Ok(RestoreOutcome::Applied { plan, report })
     })
     .await
+}
+
+/// Scans the local network via mDNS (`_lemmigrate._tcp.local.`) for active
+/// Lemmigrate sender PCs.
+///
+/// # Errors
+///
+/// Returns [`ErrorInfo`] if another job is active, if cancelled, or if the
+/// mDNS browse socket cannot be opened.
+#[tauri::command]
+pub async fn scan_lan_peers(
+    state: State<'_, MigrationState>,
+    timeout_ms: Option<u64>,
+) -> Result<Vec<DiscoveredPeer>, ErrorInfo> {
+    let (cancel, guard) = state.start_job()?;
+    let wait = Duration::from_millis(timeout_ms.unwrap_or(2400).clamp(400, 15_000));
+
+    run_blocking(move || {
+        let _guard = guard;
+        network::discover_peers(wait, &cancel).map_err(ErrorInfo::from)
+    })
+    .await
+}
+
+/// Captures (or opens an existing `.lmg`) and serves it over encrypted TCP to a
+/// peer PC on the local network using 6-digit PIN SPAKE2 authentication.
+///
+/// # Errors
+///
+/// Returns [`ErrorInfo`] if validation fails, if cancelled, if PIN pairing
+/// exceeds the attempt limit, or if capture/network I/O fails.
+#[tauri::command]
+pub async fn start_lan_send(
+    state: State<'_, MigrationState>,
+    request: LanSendRequest,
+    on_event: Channel<LanSendEvent>,
+) -> Result<LanSendOutcome, ErrorInfo> {
+    let existing = request
+        .existing_archive_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    if existing.is_none()
+        && request.directories.is_empty()
+        && request.selection == Selection::none()
+    {
+        return Err(ErrorInfo {
+            code: "empty_selection",
+            message: "Select at least one folder or system category (or choose an existing .lmg) to transfer."
+                .to_string(),
+            detail: "Nothing was selected for Direct LAN Transfer.".to_string(),
+        });
+    }
+
+    let (cancel, guard) = state.start_job()?;
+
+    run_blocking(move || {
+        let _guard = guard;
+        let pin = match request
+            .pin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(explicit) => network::normalize_pin(explicit).map_err(ErrorInfo::from)?,
+            None => network::generate_pin().map_err(ErrorInfo::from)?,
+        };
+
+        let progress_sink = |event: &ProgressEvent| {
+            let _ = on_event.send(LanSendEvent::Progress(event.clone()));
+        };
+
+        let (_temp_dir, archive_path, capture_report) = if let Some(path) = existing {
+            (None, path, None)
+        } else {
+            let temp = tempfile::tempdir().map_err(|err| ErrorInfo {
+                code: "io_error",
+                message: "Could not create temporary staging directory for LAN transfer."
+                    .to_string(),
+                detail: err.to_string(),
+            })?;
+            let staged_lmg = temp.path().join("lemmigrate-lan-staging.lmg");
+            let directories: Vec<PathBuf> =
+                request.directories.into_iter().map(PathBuf::from).collect();
+
+            let cap_opts = CaptureOptions {
+                archive_path: staged_lmg.clone(),
+                directories,
+                selection: request.selection,
+            };
+            let report =
+                capture::run_with_progress(&cap_opts, &SystemRunner, &progress_sink, &cancel)
+                    .map_err(ErrorInfo::from)?;
+            (Some(temp), staged_lmg, Some(report))
+        };
+
+        let source_os = capture::detect_source_os(&SystemRunner);
+        let mut send_opts = SendOptions::new(archive_path, pin, source_os);
+        send_opts.bind_addr = SocketAddr::from(([0, 0, 0, 0], 0));
+        send_opts.advertise_mdns = request.advertise_mdns;
+
+        let ready_cb = |ready: &SenderReady| {
+            let _ = on_event.send(LanSendEvent::Ready(ready.clone()));
+        };
+
+        let send_report =
+            network::send_archive_with_progress(&send_opts, &ready_cb, &progress_sink, &cancel)
+                .map_err(ErrorInfo::from)?;
+
+        Ok(LanSendOutcome {
+            send_report,
+            capture_report,
+        })
+    })
+    .await
+}
+
+/// Connects to a sender PC on the local network, authenticates with the 6-digit
+/// PIN via SPAKE2, and downloads (or resumes) its `.lmg` archive with SHA-256
+/// verification.
+///
+/// # Errors
+///
+/// Returns [`ErrorInfo`] if connecting fails, the PIN is rejected, cancellation
+/// is requested, or the archive fails SHA-256 verification.
+#[tauri::command]
+pub async fn start_lan_receive(
+    state: State<'_, MigrationState>,
+    request: LanReceiveRequest,
+    on_event: Channel<ProgressEvent>,
+) -> Result<ReceiveReport, ErrorInfo> {
+    let (cancel, guard) = state.start_job()?;
+
+    run_blocking(move || {
+        let _guard = guard;
+        let output_path = match request.output_path {
+            Some(ref custom) if !custom.trim().is_empty() => {
+                ensure_lmg_extension(PathBuf::from(custom.trim()))
+            }
+            _ => default_lan_download_path()?,
+        };
+
+        let options = ReceiveOptions::new(request.peer_addr, request.pin, output_path);
+        let sink = |event: &ProgressEvent| {
+            let _ = on_event.send(event.clone());
+        };
+
+        network::receive_archive_with_progress(&options, &sink, &cancel).map_err(ErrorInfo::from)
+    })
+    .await
+}
+
+fn default_lan_download_path() -> Result<PathBuf, ErrorInfo> {
+    let home = user_profile_path()?;
+    let downloads = home.join("Downloads");
+    let dir = if downloads.is_dir() { downloads } else { home };
+    Ok(dir.join("Lemmigrate-Transfer.lmg"))
 }
 
 /// Signals the currently running capture, restore, or estimate job to abort.

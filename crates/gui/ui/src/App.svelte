@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import BackupSetupStep from "./components/BackupSetupStep.svelte";
+  import LanTransferStep from "./components/LanTransferStep.svelte";
   import ProgressStep from "./components/ProgressStep.svelte";
   import RestoreSetupStep from "./components/RestoreSetupStep.svelte";
   import StepHeader from "./components/StepHeader.svelte";
@@ -13,6 +14,8 @@
     normalizeError,
     relaunchAsAdmin,
     startCapture,
+    startLanReceive,
+    startLanSend,
     startRestore,
   } from "./lib/api";
   import { DICTIONARY, type Locale } from "./lib/i18n";
@@ -22,9 +25,15 @@
     CaptureRequest,
     EnvironmentInfo,
     ErrorInfo,
+    LanReceiveRequest,
+    LanRole,
+    LanSendOutcome,
+    LanSendRequest,
     ProgressEvent,
+    ReceiveReport,
     RestoreOutcome,
     RestoreRequest,
+    SenderReady,
     WizardMode,
     WizardStep,
   } from "./lib/types";
@@ -39,12 +48,17 @@
   const isBrowserDemo = !isTauriRuntime();
 
   let latestProgress: ProgressEvent | null = $state(null);
+  let lanRole: LanRole = $state("send");
+  let senderReady: SenderReady | null = $state(null);
   let cancelling = $state(false);
   let activeDryRun = $state(false);
 
   let captureReport: CaptureReport | null = $state(null);
   let restoreOutcome: RestoreOutcome | null = $state(null);
+  let lanSendOutcome: LanSendOutcome | null = $state(null);
+  let lanReceiveReport: ReceiveReport | null = $state(null);
   let lastRestoreRequest: RestoreRequest | null = $state(null);
+  let preloadedRestorePath = $state("");
   let operationError: ErrorInfo | null = $state(null);
 
   $effect(() => {
@@ -91,11 +105,21 @@
     themeMode = next;
   }
 
-  function handleSelectMode(chosen: WizardMode) {
-    mode = chosen;
+  function resetOutcomes() {
     operationError = null;
     captureReport = null;
     restoreOutcome = null;
+    lanSendOutcome = null;
+    lanReceiveReport = null;
+    senderReady = null;
+  }
+
+  function handleSelectMode(chosen: WizardMode) {
+    mode = chosen;
+    resetOutcomes();
+    if (chosen !== "restore") {
+      preloadedRestorePath = "";
+    }
     step = "setup";
   }
 
@@ -104,9 +128,7 @@
     activeDryRun = false;
     cancelling = false;
     latestProgress = null;
-    captureReport = null;
-    restoreOutcome = null;
-    operationError = null;
+    resetOutcomes();
 
     try {
       captureReport = await startCapture(request, (ev) => {
@@ -125,9 +147,7 @@
     activeDryRun = request.dry_run;
     cancelling = false;
     latestProgress = null;
-    captureReport = null;
-    restoreOutcome = null;
-    operationError = null;
+    resetOutcomes();
 
     try {
       restoreOutcome = await startRestore(request, (ev) => {
@@ -138,6 +158,55 @@
     } finally {
       step = "summary";
     }
+  }
+
+  async function handleStartLanSend(request: LanSendRequest) {
+    lanRole = "send";
+    step = "progress";
+    activeDryRun = false;
+    cancelling = false;
+    latestProgress = null;
+    resetOutcomes();
+
+    try {
+      lanSendOutcome = await startLanSend(request, (ev) => {
+        if (ev.kind === "ready") {
+          senderReady = ev.data;
+        } else {
+          latestProgress = ev.data;
+        }
+      });
+    } catch (err) {
+      operationError = normalizeError(err);
+    } finally {
+      step = "summary";
+    }
+  }
+
+  async function handleStartLanReceive(request: LanReceiveRequest) {
+    lanRole = "receive";
+    step = "progress";
+    activeDryRun = false;
+    cancelling = false;
+    latestProgress = null;
+    resetOutcomes();
+
+    try {
+      lanReceiveReport = await startLanReceive(request, (ev) => {
+        latestProgress = ev;
+      });
+    } catch (err) {
+      operationError = normalizeError(err);
+    } finally {
+      step = "summary";
+    }
+  }
+
+  function handleProceedToRestore(archivePath: string) {
+    preloadedRestorePath = archivePath;
+    mode = "restore";
+    resetOutcomes();
+    step = "setup";
   }
 
   async function handleApplyTestedRestore() {
@@ -200,15 +269,24 @@
         {copy}
         {locale}
         {envInfo}
-        initialArchivePath={lastRestoreRequest?.archive_path ?? ""}
+        initialArchivePath={preloadedRestorePath || lastRestoreRequest?.archive_path || ""}
         onBack={() => (step = "welcome")}
         onRelaunchAdmin={handleRelaunchAdmin}
         onStartRestore={handleStartRestore}
+      />
+    {:else if step === "setup" && mode === "lan"}
+      <LanTransferStep
+        {copy}
+        onBack={() => (step = "welcome")}
+        onStartLanSend={handleStartLanSend}
+        onStartLanReceive={handleStartLanReceive}
       />
     {:else if step === "progress"}
       <ProgressStep
         {copy}
         {mode}
+        {lanRole}
+        {senderReady}
         isDryRun={activeDryRun}
         event={latestProgress}
         {cancelling}
@@ -219,9 +297,12 @@
         {copy}
         {captureReport}
         {restoreOutcome}
+        {lanSendOutcome}
+        {lanReceiveReport}
         error={operationError}
         canApplyTestedRestore={lastRestoreRequest !== null}
         onApplyTestedRestore={handleApplyTestedRestore}
+        onProceedToRestore={handleProceedToRestore}
         onBackToSetup={() => (step = "setup")}
         onStartOver={() => (step = "welcome")}
       />
@@ -234,8 +315,8 @@
     <div
       class="font-telemetry mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 text-[11px] tracking-wider text-[var(--lmg-ink-muted)]"
     >
-      <span>SYS.MIG // LEMMIGRATE v0.2 • TECHNICAL OPERATIONAL CONTROL</span>
-      <span>SHA-256 VERIFIED PIPELINE • ZSTD (.LMG) • +</span>
+      <span>SYS.MIG // LEMMIGRATE v0.3 • TECHNICAL OPERATIONAL CONTROL</span>
+      <span>SHA-256 • SPAKE2 LAN PAKE • ZSTD (.LMG) • +</span>
     </div>
   </footer>
 </div>

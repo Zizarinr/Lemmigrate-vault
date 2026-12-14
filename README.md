@@ -7,12 +7,14 @@ verified dry run and optional single-prompt UAC elevation.
 
 Written in Rust. No runtime, no installer, one executable.
 
-> **Status: v0.2 development (CLI + Desktop GUI Wizard).** Both the CLI
-> (`lemmigrate`) and the accessible Tauri v2 + Svelte 5 Migration Assistant
-> desktop wizard (`lemmigrate-gui`) are built on top of `lemmigrate-core`. Run
-> the automated [Windows Sandbox verification harness](sandbox/README.md) to
-> validate clean-machine restores. Treat `.lmg` archives as a migration
-> convenience, **not** as your only backup.
+> **Status: v0.3 development (CLI + Desktop GUI + Direct LAN/Wi-Fi Transfer).**
+> Both the CLI (`lemmigrate`) and the accessible Tauri v2 + Svelte 5 Migration
+> Assistant desktop wizard (`lemmigrate-gui`) support `.lmg` file migration and
+> USB-free direct PC-to-PC transfer over local Wi-Fi/Ethernet (mDNS + 6-digit
+> SPAKE2 PIN + ChaCha20-Poly1305 + byte-offset auto-resume). Run the automated
+> [Windows Sandbox verification harness](sandbox/README.md) to validate
+> clean-machine restores. Treat `.lmg` archives as a migration convenience,
+> **not** as your only backup.
 
 ---
 
@@ -214,6 +216,23 @@ terminal, Lemmigrate prints an advisory note, lets `winget` prompt as needed,
 and automatically falls back from `user=all` to `user=current` when importing
 Wi-Fi profiles.
 
+### 5. Direct PC-to-PC Transfer over Wi-Fi / LAN (No USB Drive)
+
+When both laptops are connected to the same Wi-Fi, mobile hotspot, or Ethernet
+switch, stream directly without creating an external backup file first:
+
+```powershell
+# On the old laptop (captures on the fly, announces via mDNS, and prints a 6-digit PIN):
+lemmigrate send
+
+# On the new laptop (auto-discovers the sender via mDNS, pairs via SPAKE2, and restores):
+lemmigrate receive --pin 482-910 --restore --elevate
+```
+
+If campus or office Wi-Fi blocks mDNS multicast (AP isolation), pass the direct
+IP address shown on the sender screen (`--from 192.168.1.24:53120`). Interrupted
+transfers resume automatically from `.part` byte offsets.
+
 ### CLI Summary
 
 ```
@@ -222,6 +241,10 @@ capture  --out <PATH> [--dirs <DIRS>] [--no-apps] [--no-wifi] [--no-wallpaper]
 inspect  --in <PATH>
 restore  --in <PATH> [--dry-run] [--to <DIR>] [--overwrite] [--elevate]
                       [--no-apps] [--no-wifi] [--no-wallpaper]
+send     [--in <PATH>] [--pin <PIN>] [--port <PORT>] [--no-mdns]
+         [--dirs <DIRS>] [--no-apps] [--no-wifi] [--no-wallpaper]
+receive  --pin <PIN> [--from <IP:PORT>] [--out <PATH>] [--restore] [--dry-run]
+         [--to <DIR>] [--overwrite] [--elevate] [--no-apps] [--no-wifi] [--no-wallpaper]
 ```
 
 `lemmigrate <command> --help` prints the full option details.
@@ -288,9 +311,9 @@ through `CommandRunner`. Strict workspace lints (`missing_docs`,
 ## Roadmap
 
 - **v0.1** — Core engine, CLI (`estimate`, `capture`, `inspect`, `restore`), Sandbox harness *(done)*
-- **v0.2** — Accessible desktop GUI wizard (Tauri v2 + Svelte 5 + Tailwind CSS, ID/EN) *(current)*
-- **v0.3** — Direct laptop-to-laptop transfer over LAN (mDNS + PIN + TLS/Noise)
-- **v1.0** — Signed installer, CI/CD, `winget` distribution
+- **v0.2** — Accessible desktop GUI wizard (Tauri v2 + Svelte 5 + Tailwind CSS, Swiss Operational UI, ID/EN) *(done)*
+- **v0.3** — Direct laptop-to-laptop transfer over LAN (mDNS + 6-digit SPAKE2 PIN + ChaCha20-Poly1305 + auto-resume) *(current)*
+- **v1.0** — Code-signed installer (SignPath), `winget-pkgs` distribution, open-source community docs
 
 See [ROADMAP.md](ROADMAP.md), [SPEC.md](SPEC.md), and [TASK.md](TASK.md).
 

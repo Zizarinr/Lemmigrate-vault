@@ -29,6 +29,9 @@ export interface Copy {
     restoreTitle: string;
     restoreDesc: string;
     restoreAction: string;
+    lanTitle: string;
+    lanDesc: string;
+    lanAction: string;
     detectedMachine: string;
   };
   backup: {
@@ -87,11 +90,49 @@ export interface Copy {
     startDryRun: string;
     startRestore: string;
   };
+  lan: {
+    heading: string;
+    lead: string;
+    roleLegend: string;
+    sendRoleTitle: string;
+    sendRoleDesc: string;
+    receiveRoleTitle: string;
+    receiveRoleDesc: string;
+    sourceModeLegend: string;
+    sourceLiveCapture: string;
+    sourceExistingArchive: string;
+    existingArchiveLabel: string;
+    mdnsToggleLabel: string;
+    mdnsToggleDesc: string;
+    discoverLegend: string;
+    scanNetwork: string;
+    scanningNetwork: string;
+    noPeersFound: string;
+    selectPeer: string;
+    selectedPeer: string;
+    peerAddressLabel: string;
+    peerAddressPlaceholder: string;
+    pinLabel: string;
+    pinPlaceholder: string;
+    pinHint: string;
+    saveArchiveLabel: string;
+    saveArchivePlaceholder: string;
+    back: string;
+    startSend: string;
+    startReceive: string;
+  };
   progress: {
     backupHeading: string;
     restoreHeading: string;
     dryRunHeading: string;
+    lanSendHeading: string;
+    lanReceiveHeading: string;
     lead: string;
+    pinPanelTitle: string;
+    pinPanelHint: string;
+    directIpLabel: string;
+    mdnsActiveBadge: string;
+    mdnsFallbackBadge: string;
     currentItem: string;
     preparing: string;
     cancel: string;
@@ -102,10 +143,16 @@ export interface Copy {
     backupSuccessHeading: string;
     restoreSuccessHeading: string;
     dryRunSuccessHeading: string;
+    lanSendSuccessHeading: string;
+    lanReceiveSuccessHeading: string;
     cancelledHeading: string;
     errorHeading: string;
     cancelledLead: string;
     archiveLocation: string;
+    peerRow: string;
+    sha256Row: string;
+    resumedRow: string;
+    proceedToRestoreNow: string;
     compressedStats: (compressed: string, original: string, percent: number) => string;
     appsRow: string;
     wifiRow: string;
@@ -152,6 +199,9 @@ export const DICTIONARY: Record<Locale, Copy> = {
       restoreTitle: "Pulihkan ke PC Baru Ini",
       restoreDesc: "Buka arsip .lmg dari laptop lama Anda, periksa keutuhan tiap file (Dry Run), lalu terapkan dengan aman.",
       restoreAction: "Pilih untuk Pulihkan",
+      lanTitle: "Transfer Langsung Wi-Fi / LAN",
+      lanDesc: "Pindahkan data antar-laptop di jaringan lokal yang sama tanpa flashdisk — diamankan PIN 6 digit (SPAKE2) & auto-resume.",
+      lanAction: "Pilih Transfer Langsung",
       detectedMachine: "Perangkat terdeteksi",
     },
     backup: {
@@ -210,11 +260,49 @@ export const DICTIONARY: Record<Locale, Copy> = {
       startDryRun: "Jalankan Verifikasi Dry Run",
       startRestore: "Mulai Pemulihan",
     },
+    lan: {
+      heading: "Transfer langsung antar-PC lewat Wi-Fi atau kabel LAN",
+      lead: "Pastikan PC lama dan PC baru tersambung ke Wi-Fi, hotspot HP, atau switch LAN yang sama. Seluruh paket dienkripsi end-to-end (SPAKE2 + ChaCha20-Poly1305).",
+      roleLegend: "Peran Perangkat Ini",
+      sendRoleTitle: "Kirim dari PC Lama Ini (Pengirim)",
+      sendRoleDesc: "Kemas data terpilih (atau pilih file .lmg) lalu tampilkan PIN 6 digit untuk PC baru.",
+      receiveRoleTitle: "Terima di PC Baru Ini (Penerima)",
+      receiveRoleDesc: "Deteksi PC lama lewat mDNS (atau ketik IP), masukkan PIN 6 digit, lalu unduh dengan auto-resume.",
+      sourceModeLegend: "Sumber Data yang Akan Dikirim",
+      sourceLiveCapture: "Kemas Langsung Tanpa Flashdisk",
+      sourceExistingArchive: "Kirim File .lmg yang Sudah Ada",
+      existingArchiveLabel: "Pilih file arsip (.lmg) untuk dikirim",
+      mdnsToggleLabel: "Umumkan perangkat ini otomatis di jaringan lokal (mDNS)",
+      mdnsToggleDesc: "Memudahkan PC baru menemukan laptop ini tanpa mengetik alamat IP secara manual.",
+      discoverLegend: "Temukan PC Pengirim di Jaringan Lokal",
+      scanNetwork: "Pindai Jaringan (mDNS)",
+      scanningNetwork: "Memindai LAN...",
+      noPeersFound: "Belum ada pengirim yang terdeteksi lewat mDNS. Anda tetap bisa mengisi alamat IP:PORT secara manual di bawah.",
+      selectPeer: "Gunakan PC Ini",
+      selectedPeer: "Terpilih",
+      peerAddressLabel: "Alamat IP:PORT PC Lama",
+      peerAddressPlaceholder: "Contoh: 192.168.1.24:53120",
+      pinLabel: "Kode Pairing PIN 6 Digit",
+      pinPlaceholder: "Contoh: 482-910",
+      pinHint: "Masukkan 6 angka PIN yang tampil di layar PC pengirim.",
+      saveArchiveLabel: "Simpan arsip terverifikasi (.lmg) di PC ini ke (opsional)",
+      saveArchivePlaceholder: "Kosongkan untuk otomatis menyimpan ke folder Downloads\\Lemmigrate-Transfer.lmg",
+      back: "Kembali",
+      startSend: "Siapkan & Tampilkan PIN",
+      startReceive: "Hubungkan & Terima Arsip",
+    },
     progress: {
       backupHeading: "Sedang Membuat Arsip Migrasi...",
       restoreHeading: "Sedang Memulihkan ke PC Ini...",
       dryRunHeading: "Sedang Memverifikasi Keutuhan Arsip...",
-      lead: "Mohon jangan cabut media penyimpanan eksternal selama proses berlangsung.",
+      lanSendHeading: "Siap Mengirim Lewat Jaringan Lokal...",
+      lanReceiveHeading: "Menerima Arsip Terenkripsi Lewat LAN...",
+      lead: "Mohon jaga koneksi jaringan atau media penyimpanan tetap aktif selama proses berlangsung.",
+      pinPanelTitle: "Kode Pairing PIN 6 Digit",
+      pinPanelHint: "Masukkan PIN ini pada aplikasi Lemmigrate di PC baru Anda. Jika mDNS diblokir router, gunakan alamat IP langsung di bawah.",
+      directIpLabel: "Alamat IP Langsung (Fallback)",
+      mdnsActiveBadge: "mDNS Aktif",
+      mdnsFallbackBadge: "IP Manual",
       currentItem: "Item aktif",
       preparing: "Menyiapkan proses...",
       cancel: "Batalkan Proses",
@@ -232,6 +320,9 @@ export const DICTIONARY: Record<Locale, Copy> = {
         restoring_wifi: "Mengimpor profil jaringan Wi-Fi",
         restoring_wallpaper: "Menerapkan wallpaper desktop",
         restoring_apps: "Menginstal aplikasi lewat winget",
+        waiting_for_peer: "Menunggu PC baru terhubung & memasukkan PIN",
+        sending_archive: "Mengirim aliran arsip terenkripsi lewat TCP",
+        receiving_archive: "Menerima aliran arsip terenkripsi lewat TCP",
         completed: "Selesai",
       },
     },
@@ -239,10 +330,16 @@ export const DICTIONARY: Record<Locale, Copy> = {
       backupSuccessHeading: "Arsip Migrasi Berhasil Dibuat",
       restoreSuccessHeading: "Pemulihan Selesai",
       dryRunSuccessHeading: "Verifikasi Dry Run Berhasil — Arsip Utuh",
+      lanSendSuccessHeading: "Transfer Langsung LAN Selesai & Terverifikasi",
+      lanReceiveSuccessHeading: "Arsip Berhasil Diterima & Diverifikasi SHA-256",
       cancelledHeading: "Proses Dibatalkan",
       errorHeading: "Proses Terhenti karena Kendala",
-      cancelledLead: "Proses dihentikan atas permintaan Anda. Tidak ada file arsip setengah jadi yang ditinggalkan.",
+      cancelledLead: "Proses dihentikan atas permintaan Anda. Tidak ada file arsip rusak yang ditinggalkan.",
       archiveLocation: "Lokasi arsip",
+      peerRow: "Perangkat mitra",
+      sha256Row: "Sidik jari SHA-256",
+      resumedRow: "Dilanjutkan dari (Auto-Resume)",
+      proceedToRestoreNow: "Periksa & Pulihkan Arsip Ini Sekarang",
       compressedStats: (comp, orig, pct) => `${comp} dari ${orig} (dikompresi menjadi ${pct}%)`,
       appsRow: "Aplikasi",
       wifiRow: "Profil Wi-Fi",
@@ -287,6 +384,9 @@ export const DICTIONARY: Record<Locale, Copy> = {
       restoreTitle: "Restore onto This New PC",
       restoreDesc: "Inspect a .lmg archive from your previous PC, run a zero-risk dry-run checksum check, and restore safely.",
       restoreAction: "Select Restore Mode",
+      lanTitle: "Direct Wi-Fi / LAN Transfer",
+      lanDesc: "Stream directly between two Windows PCs on the same local network without a USB drive — secured by 6-digit PIN PAKE & auto-resume.",
+      lanAction: "Select Direct Transfer",
       detectedMachine: "Detected host",
     },
     backup: {
@@ -345,11 +445,49 @@ export const DICTIONARY: Record<Locale, Copy> = {
       startDryRun: "Run Dry-Run Verification",
       startRestore: "Start Restore",
     },
+    lan: {
+      heading: "Transfer directly between PCs over Wi-Fi or Ethernet",
+      lead: "Connect both your old PC and new PC to the same Wi-Fi, mobile hotspot, or LAN switch. Every chunk is end-to-end encrypted (SPAKE2 + ChaCha20-Poly1305).",
+      roleLegend: "This Computer's Role",
+      sendRoleTitle: "Send from This Old PC (Sender)",
+      sendRoleDesc: "Pack selected data on the fly (or choose an existing .lmg) and display a 6-digit pairing PIN.",
+      receiveRoleTitle: "Receive on This New PC (Receiver)",
+      receiveRoleDesc: "Auto-discover the old PC via mDNS (or enter its IP), verify the 6-digit PIN, and download with auto-resume.",
+      sourceModeLegend: "Payload Source to Transmit",
+      sourceLiveCapture: "Live Capture (No USB Required)",
+      sourceExistingArchive: "Send an Existing .lmg File",
+      existingArchiveLabel: "Select existing archive (.lmg) to stream",
+      mdnsToggleLabel: "Announce this PC automatically on the local network (mDNS)",
+      mdnsToggleDesc: "Lets the new PC discover this machine without typing IP addresses manually.",
+      discoverLegend: "Discover Sender PC on Local Network",
+      scanNetwork: "Scan Network (mDNS)",
+      scanningNetwork: "Scanning LAN...",
+      noPeersFound: "No sender found via mDNS yet. You can still enter the sender's IP:PORT manually below.",
+      selectPeer: "Use This PC",
+      selectedPeer: "Selected",
+      peerAddressLabel: "Sender PC IP:PORT Address",
+      peerAddressPlaceholder: "e.g. 192.168.1.24:53120",
+      pinLabel: "6-Digit Pairing PIN",
+      pinPlaceholder: "e.g. 482-910",
+      pinHint: "Enter the 6-digit PIN shown on the sender PC's screen.",
+      saveArchiveLabel: "Save verified archive (.lmg) locally to (optional)",
+      saveArchivePlaceholder: "Leave blank to save to Downloads\\Lemmigrate-Transfer.lmg automatically",
+      back: "Back",
+      startSend: "Prepare & Display PIN",
+      startReceive: "Connect & Receive Archive",
+    },
     progress: {
       backupHeading: "Creating Migration Archive...",
       restoreHeading: "Restoring onto This PC...",
       dryRunHeading: "Verifying Archive Integrity...",
-      lead: "Please keep external drives connected until the operation completes.",
+      lanSendHeading: "Direct LAN Sender Active...",
+      lanReceiveHeading: "Receiving Encrypted Archive over LAN...",
+      lead: "Please keep your network connection or external drives active until the operation completes.",
+      pinPanelTitle: "6-Digit Pairing PIN",
+      pinPanelHint: "Enter this PIN on the new PC in Lemmigrate. If your Wi-Fi router blocks mDNS multicast, enter the direct IP address below.",
+      directIpLabel: "Direct IP Endpoint (Fallback)",
+      mdnsActiveBadge: "mDNS Active",
+      mdnsFallbackBadge: "Manual IP",
       currentItem: "Active item",
       preparing: "Preparing...",
       cancel: "Cancel",
@@ -367,6 +505,9 @@ export const DICTIONARY: Record<Locale, Copy> = {
         restoring_wifi: "Importing Wi-Fi profiles",
         restoring_wallpaper: "Applying desktop wallpaper",
         restoring_apps: "Installing apps via winget",
+        waiting_for_peer: "Waiting for new PC to connect & enter PIN",
+        sending_archive: "Streaming encrypted archive over TCP",
+        receiving_archive: "Receiving encrypted archive over TCP",
         completed: "Completed",
       },
     },
@@ -374,10 +515,16 @@ export const DICTIONARY: Record<Locale, Copy> = {
       backupSuccessHeading: "Migration Archive Created",
       restoreSuccessHeading: "Migration Complete",
       dryRunSuccessHeading: "Dry Run Passed — Archive Verified",
+      lanSendSuccessHeading: "Direct LAN Transfer Completed & Verified",
+      lanReceiveSuccessHeading: "Archive Received & SHA-256 Verified",
       cancelledHeading: "Operation Cancelled",
       errorHeading: "Operation Stopped",
-      cancelledLead: "Stopped cleanly at your request. No half-written archive was left behind.",
+      cancelledLead: "Stopped cleanly at your request. No corrupted archive was left behind.",
       archiveLocation: "Archive file",
+      peerRow: "Partner device",
+      sha256Row: "SHA-256 digest",
+      resumedRow: "Resumed from offset",
+      proceedToRestoreNow: "Inspect & Restore Received Archive Now",
       compressedStats: (comp, orig, pct) => `${comp} from ${orig} (compressed to ${pct}%)`,
       appsRow: "Applications",
       wifiRow: "Wi-Fi Profiles",

@@ -45,6 +45,12 @@ pub enum ProgressPhase {
     RestoringWallpaper,
     /// Reinstalling applications via `winget import`.
     RestoringApps,
+    /// Advertising over mDNS / listening on TCP waiting for the peer PC to pair.
+    WaitingForPeer,
+    /// Streaming encrypted `.lmg` chunks over TCP to the target PC.
+    SendingArchive,
+    /// Receiving and decrypting `.lmg` chunks over TCP from the source PC.
+    ReceivingArchive,
     /// Operation finished cleanly.
     Completed,
 }

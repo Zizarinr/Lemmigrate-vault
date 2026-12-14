@@ -36,6 +36,7 @@ pub mod estimate;
 pub mod hasher;
 pub mod manifest;
 pub mod modules;
+pub mod network;
 pub mod packager;
 pub mod process;
 pub mod progress;

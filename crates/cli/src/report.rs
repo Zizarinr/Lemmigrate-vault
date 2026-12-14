@@ -6,6 +6,7 @@ use std::path::Path;
 
 use lemmigrate_core::capture::{CaptureReport, StepStatus};
 use lemmigrate_core::estimate::SourceEstimate;
+use lemmigrate_core::network::{ReceiveReport, SendReport, SenderReady};
 use lemmigrate_core::packager::ArchiveSummary;
 use lemmigrate_core::progress::{ProgressEvent, ProgressPhase, ProgressSink};
 use lemmigrate_core::restore::{FileAction, RestoreOptions, RestorePlan, RestoreReport};
@@ -176,6 +177,9 @@ const fn phase_label(phase: ProgressPhase) -> &'static str {
         ProgressPhase::RestoringWifi => "Importing Wi-Fi profiles",
         ProgressPhase::RestoringWallpaper => "Applying desktop wallpaper",
         ProgressPhase::RestoringApps => "Installing apps via winget",
+        ProgressPhase::WaitingForPeer => "Waiting for peer PC on LAN",
+        ProgressPhase::SendingArchive => "Streaming encrypted archive over LAN",
+        ProgressPhase::ReceivingArchive => "Receiving encrypted archive over LAN",
         ProgressPhase::Completed => "Completed",
     }
 }
@@ -410,6 +414,89 @@ pub fn format_restore(report: &RestoreReport) -> String {
 
     let _ = writeln!(out, "\nDone.");
     out
+}
+
+/// Prints the pairing banner once the LAN sender is bound and ready.
+pub fn print_sender_ready(ready: &SenderReady) {
+    print!("{}", format_sender_ready(ready));
+}
+
+/// Formats the pairing banner with the 6-digit PIN and direct IPv4 fallback endpoints.
+#[must_use]
+pub fn format_sender_ready(ready: &SenderReady) -> String {
+    let mut out = String::new();
+    let formatted_pin = if ready.pin.len() == 6 {
+        format!("{}-{}", &ready.pin[..3], &ready.pin[3..])
+    } else {
+        ready.pin.clone()
+    };
+    let _ = writeln!(out, "\nReady for Direct LAN Transfer");
+    let _ = writeln!(out, "  6-digit PIN   {formatted_pin}");
+    let _ = writeln!(
+        out,
+        "  mDNS          {}",
+        if ready.mdns_active {
+            "active (_lemmigrate._tcp.local.)"
+        } else {
+            "disabled / unavailable (use direct IP below)"
+        }
+    );
+    if ready.local_ips.is_empty() {
+        let _ = writeln!(out, "  port          {}", ready.bind_port);
+    } else {
+        for (idx, ip) in ready.local_ips.iter().enumerate() {
+            let label = if idx == 0 { "direct IP" } else { "alt IP" };
+            let _ = writeln!(out, "  {label:<13} {ip}:{}", ready.bind_port);
+        }
+    }
+    let _ = writeln!(out, "  archive size  {}", human_bytes(ready.archive_bytes));
+    let _ = writeln!(
+        out,
+        "\nOn the new PC, open Lemmigrate -> Direct Transfer (or run `lemmigrate receive --pin {formatted_pin}`)."
+    );
+    out
+}
+
+/// Prints a completed [`SendReport`].
+pub fn print_send_report(report: &SendReport) {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "\nTransferred {} to {} (SHA-256 verified by receiver).",
+        human_bytes(report.archive_bytes),
+        report.peer_addr
+    );
+    if report.resumed_from_bytes > 0 {
+        let _ = writeln!(
+            out,
+            "  resumed from byte offset {} ({} streamed this session)",
+            human_bytes(report.resumed_from_bytes),
+            human_bytes(report.bytes_streamed)
+        );
+    }
+    print!("{out}");
+}
+
+/// Prints a completed [`ReceiveReport`].
+pub fn print_receive_report(report: &ReceiveReport) {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "\nReceived {} from {} ({})",
+        human_bytes(report.archive_bytes),
+        report.source_device,
+        report.source_os
+    );
+    let _ = writeln!(out, "  saved to  {}", report.output_path.display());
+    let _ = writeln!(out, "  sha256    {}", report.archive_sha256);
+    if report.resumed_from_bytes > 0 {
+        let _ = writeln!(
+            out,
+            "  resumed   from {}",
+            human_bytes(report.resumed_from_bytes)
+        );
+    }
+    print!("{out}");
 }
 
 fn describe(status: &StepStatus) -> String {

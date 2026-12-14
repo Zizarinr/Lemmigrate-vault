@@ -52,6 +52,15 @@ export const OPERATION_MODES: readonly OperationModeSpec[] = [
     description: (c) => c.welcome.restoreDesc,
     cta: (c) => c.welcome.restoreAction,
   },
+  {
+    id: "lan",
+    code: "OP.03",
+    tag: "DIRECT_LAN // SPAKE2 PIN",
+    accent: "green",
+    title: (c) => c.welcome.lanTitle,
+    description: (c) => c.welcome.lanDesc,
+    cta: (c) => c.welcome.lanAction,
+  },
 ];
 
 export interface SystemModulePlugin {

@@ -53,7 +53,7 @@
   </div>
 
   <!-- Modular Operation Mode Selector (driven by OPERATION_MODES registry) -->
-  <div class="grid gap-5 sm:grid-cols-2">
+  <div class="grid gap-4 md:grid-cols-3">
     {#each OPERATION_MODES as op (op.id)}
       {@const isGreen = op.accent === "green"}
       <button

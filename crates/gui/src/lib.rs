@@ -21,6 +21,9 @@ pub fn run() {
             commands::inspect_archive,
             commands::start_capture,
             commands::start_restore,
+            commands::scan_lan_peers,
+            commands::start_lan_send,
+            commands::start_lan_receive,
             commands::cancel_operation,
             commands::relaunch_as_admin,
         ])

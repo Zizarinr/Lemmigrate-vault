@@ -21,6 +21,7 @@ tauri-build = { version = "~2.6", features = [] }
 lemmigrate-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 # Minor versions are pinned with `~` in lockstep with `ui/package.json`
 # (`@tauri-apps/api` and `@tauri-apps/plugin-dialog`) because Tauri CLI enforces
 # identical `major.minor` releases across Rust crates and NPM packages.

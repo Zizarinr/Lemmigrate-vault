@@ -4,10 +4,16 @@ import type {
   ArchiveSummary,
   CaptureReport,
   CaptureRequest,
+  DiscoveredPeer,
   EnvironmentInfo,
   ErrorInfo,
   FolderEstimate,
+  LanReceiveRequest,
+  LanSendEvent,
+  LanSendOutcome,
+  LanSendRequest,
   ProgressEvent,
+  ReceiveReport,
   RestoreOutcome,
   RestoreRequest,
   SourceEstimate,
@@ -263,6 +269,121 @@ export async function relaunchAsAdmin(): Promise<void> {
     return;
   }
   await invoke<void>("relaunch_as_admin");
+}
+
+export async function scanLanPeers(timeoutMs = 2400): Promise<DiscoveredPeer[]> {
+  if (!isTauriRuntime()) {
+    await new Promise((r) => setTimeout(r, 450));
+    return [
+      {
+        session_id: "a4f90c12",
+        device_name: "LAPTOP-LAMA-ZIA",
+        source_os: "Windows 11 (build 26200)",
+        addresses: ["192.168.1.24"],
+        port: 53120,
+        archive_bytes: 3_840_000_000,
+      },
+    ];
+  }
+  return invoke<DiscoveredPeer[]>("scan_lan_peers", { timeoutMs });
+}
+
+export async function startLanSend(
+  request: LanSendRequest,
+  onEvent: (event: LanSendEvent) => void,
+): Promise<LanSendOutcome> {
+  if (!isTauriRuntime()) {
+    const cleaned = (request.pin ?? "").replace(/[\s-]/g, "");
+    const demoPin = cleaned.length === 6 ? cleaned : "482910";
+    onEvent({
+      kind: "ready",
+      data: {
+        session_id: "a4f90c12",
+        pin: demoPin,
+        bind_port: 53120,
+        local_ips: ["192.168.1.24"],
+        mdns_active: request.advertise_mdns,
+        archive_bytes: 3_840_000_000,
+        archive_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      },
+    });
+    onEvent({
+      kind: "progress",
+      data: {
+        phase: "waiting_for_peer",
+        items_done: 0,
+        items_total: 1,
+        bytes_done: 0,
+        bytes_total: 3_840_000_000,
+        current_item: "192.168.1.24:53120",
+      },
+    });
+    await new Promise((r) => setTimeout(r, 900));
+    onEvent({
+      kind: "progress",
+      data: {
+        phase: "sending_archive",
+        items_done: 0,
+        items_total: 1,
+        bytes_done: 1_920_000_000,
+        bytes_total: 3_840_000_000,
+        current_item: "192.168.1.38:60114",
+      },
+    });
+    await new Promise((r) => setTimeout(r, 600));
+    return {
+      send_report: {
+        peer_addr: "192.168.1.38:60114",
+        archive_bytes: 3_840_000_000,
+        bytes_streamed: 3_840_000_000,
+        resumed_from_bytes: 0,
+        archive_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      },
+      capture_report: null,
+    };
+  }
+
+  const channel = new Channel<LanSendEvent>();
+  channel.onmessage = onEvent;
+  return invoke<LanSendOutcome>("start_lan_send", {
+    request,
+    onEvent: channel,
+  });
+}
+
+export async function startLanReceive(
+  request: LanReceiveRequest,
+  onProgress: (event: ProgressEvent) => void,
+): Promise<ReceiveReport> {
+  if (!isTauriRuntime()) {
+    onProgress({
+      phase: "receiving_archive",
+      items_done: 0,
+      items_total: 1,
+      bytes_done: 2_100_000_000,
+      bytes_total: 3_840_000_000,
+      current_item: "LAPTOP-LAMA-ZIA (lemmigrate-lan-staging.lmg)",
+    });
+    await new Promise((r) => setTimeout(r, 800));
+    const saved =
+      request.output_path?.trim() || "C:\\Users\\DemoUser\\Downloads\\Lemmigrate-Transfer.lmg";
+    return {
+      output_path: saved,
+      source_device: "LAPTOP-LAMA-ZIA",
+      source_os: "Windows 11 (build 26200)",
+      archive_bytes: 3_840_000_000,
+      bytes_received: 3_840_000_000,
+      resumed_from_bytes: 0,
+      archive_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    };
+  }
+
+  const channel = new Channel<ProgressEvent>();
+  channel.onmessage = onProgress;
+  return invoke<ReceiveReport>("start_lan_receive", {
+    request,
+    onEvent: channel,
+  });
 }
 
 export async function pickSaveArchivePath(defaultName = "Lemmigrate-Backup.lmg"): Promise<string | null> {

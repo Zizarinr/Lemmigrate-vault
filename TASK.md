@@ -105,3 +105,17 @@ Chose **Svelte 5 + Tailwind CSS v4** over React for a lighter compiled bundle
 | 4 | Swiss Technical Operational UI (`SYS.MIG //`), Brand Guidelines v1.0 palette, offline `Bebas` font & `Light`/`Dark`/`Auto` theme toggle | done | `crates/gui/ui/src/app.css`, `lib/theme.ts`, `public/fonts/Bebas-Regular.ttf`, `public/logo.png` |
 | 5 | Bilingual (`ID` / `EN`) WCAG-accessible 4-step Migration Assistant wizard + graceful wireless hardware detection (`wifi::is_available`) | done | `crates/core/src/wifi.rs`, `restore.rs`, `RestoreSetupStep.svelte` |
 | 6 | Automated GitHub Actions CI & Windows Release pipeline (`.msi`, NSIS `.exe`, CLI `.zip`, `SHA256SUMS.txt`, auto `Pre-release` flag for `v0.x`) | done | `.github/workflows/ci.yml`, `.github/workflows/release.yml` |
+
+---
+
+## Phase 3 — Direct LAN / Wi-Fi Transfer (v0.3) — CODE COMPLETE
+
+USB-free peer-to-peer Windows migration across local Wi-Fi, mobile hotspot, or Ethernet:
+
+| # | Area | Status | Key Modules / Files |
+|---|------|--------|---------------------|
+| 1 | 6-digit PIN PAKE pairing (**SPAKE2** `Ed25519Group` + **HKDF-SHA256** + directional **ChaCha20-Poly1305** AEAD + 5-attempt PIN lockout) | done | `crates/core/src/network/crypto.rs` |
+| 2 | Zero-config mDNS/DNS-SD discovery (`_lemmigrate._tcp.local.`) + outbound private IPv4 fallback for AP-isolated networks | done | `crates/core/src/network/discovery.rs` |
+| 3 | Chunked encrypted TCP `.lmg` streaming with `.part` + `.part.meta` byte-offset auto-resume & end-to-end SHA-256 verification | done | `crates/core/src/network/transfer.rs` |
+| 4 | CLI `lemmigrate send` (live capture or `--in`) & `lemmigrate receive` (auto-mDNS or `--from`, plus one-shot `--restore`) | done | `crates/cli/src/args.rs`, `lib.rs`, `report.rs`, `tests/cli_integration.rs` |
+| 5 | GUI **`OP.03` Direct Wi-Fi / LAN Transfer** mode (`LanTransferStep.svelte`, 6-digit PIN console in `ProgressStep.svelte`, one-click handoff to Restore) | done | `crates/gui/src/commands.rs`, `ui/src/components/LanTransferStep.svelte`, `lib/modules.ts` |

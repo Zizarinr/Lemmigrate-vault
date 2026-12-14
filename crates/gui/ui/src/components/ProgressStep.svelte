@@ -2,20 +2,31 @@
   import { onMount } from "svelte";
   import { humanBytes, progressPercentage } from "../lib/format";
   import type { Copy } from "../lib/i18n";
-  import type { ProgressEvent, WizardMode } from "../lib/types";
+  import type { LanRole, ProgressEvent, SenderReady, WizardMode } from "../lib/types";
   import StatusPill from "./primitives/StatusPill.svelte";
   import TechPanel from "./primitives/TechPanel.svelte";
 
   interface Props {
     copy: Copy;
     mode: WizardMode;
+    lanRole?: LanRole;
+    senderReady?: SenderReady | null;
     isDryRun: boolean;
     event: ProgressEvent | null;
     cancelling: boolean;
     onCancel: () => void;
   }
 
-  let { copy, mode, isDryRun, event, cancelling, onCancel }: Props = $props();
+  let {
+    copy,
+    mode,
+    lanRole = "send",
+    senderReady = null,
+    isDryRun,
+    event,
+    cancelling,
+    onCancel,
+  }: Props = $props();
   let headingEl: HTMLHeadingElement | undefined = $state();
 
   onMount(() => {
@@ -25,10 +36,24 @@
   let heading = $derived(
     mode === "backup"
       ? copy.progress.backupHeading
-      : isDryRun
-        ? copy.progress.dryRunHeading
-        : copy.progress.restoreHeading,
+      : mode === "lan"
+        ? lanRole === "send"
+          ? copy.progress.lanSendHeading
+          : copy.progress.lanReceiveHeading
+        : isDryRun
+          ? copy.progress.dryRunHeading
+          : copy.progress.restoreHeading,
   );
+
+  let formattedPin = $derived(
+    senderReady
+      ? senderReady.pin.length === 6
+        ? `${senderReady.pin.slice(0, 3)} - ${senderReady.pin.slice(3)}`
+        : senderReady.pin
+      : null,
+  );
+
+  let isGreenAccent = $derived(mode === "backup" || (mode === "lan" && lanRole === "send"));
 
   let phaseText = $derived(
     event ? copy.progress.phases[event.phase] : copy.progress.preparing,
@@ -78,13 +103,57 @@
     {phaseText}
   </div>
 
+  {#if senderReady && formattedPin}
+    <div aria-live="polite">
+      <TechPanel code="PAIR.PIN" title={copy.progress.pinPanelTitle} accent="green">
+        {#snippet headerRight()}
+          <StatusPill
+            label={senderReady.mdns_active
+              ? copy.progress.mdnsActiveBadge
+              : copy.progress.mdnsFallbackBadge}
+            tone={senderReady.mdns_active ? "green" : "amber"}
+          />
+        {/snippet}
+
+        <div class="space-y-3 text-center">
+          <div
+            class="lmg-panel-muted rounded-xs border-2 border-[#4FA860] px-4 py-4"
+          >
+            <span class="font-display block text-5xl tracking-[0.22em] text-[var(--lmg-ink)]">
+              {formattedPin}
+            </span>
+          </div>
+
+          <p class="text-xs leading-relaxed text-[var(--lmg-ink-muted)]">
+            {copy.progress.pinPanelHint}
+          </p>
+
+          {#if senderReady.local_ips.length > 0}
+            <div class="lmg-panel-muted flex flex-wrap items-center justify-between gap-2 rounded-xs px-3 py-2 text-left text-xs">
+              <span class="font-telemetry text-[10px] font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]">
+                {copy.progress.directIpLabel}
+              </span>
+              <div class="font-telemetry flex flex-wrap gap-2 font-bold text-[var(--lmg-ink)]">
+                {#each senderReady.local_ips as ip (ip)}
+                  <code class="rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface)] px-2 py-0.5">
+                    {ip}:{senderReady.bind_port}
+                  </code>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </div>
+      </TechPanel>
+    </div>
+  {/if}
+
   <TechPanel
     code="OPS.STREAM"
     title={phaseText}
-    accent={mode === "backup" ? "green" : "blue"}
+    accent={isGreenAccent ? "green" : "blue"}
   >
     {#snippet headerRight()}
-      <StatusPill label={phaseCode} tone={mode === "backup" ? "green" : "blue"} />
+      <StatusPill label={phaseCode} tone={isGreenAccent ? "green" : "blue"} />
     {/snippet}
 
     <div class="space-y-4">
@@ -113,14 +182,14 @@
       >
         {#if percentage !== null}
           <div
-            class="h-full transition-all duration-200 {mode === 'backup'
+            class="h-full transition-all duration-200 {isGreenAccent
               ? 'bg-[#4FA860]'
               : 'bg-[#0078D4]'}"
             style="width: {percentage}%"
           ></div>
         {:else}
           <div
-            class="h-full w-1/3 animate-pulse {mode === 'backup'
+            class="h-full w-1/3 animate-pulse {isGreenAccent
               ? 'bg-[#4FA860]'
               : 'bg-[#0078D4]'}"
           ></div>

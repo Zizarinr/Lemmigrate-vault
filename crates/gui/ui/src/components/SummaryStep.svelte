@@ -6,6 +6,8 @@
   import type {
     CaptureReport,
     ErrorInfo,
+    LanSendOutcome,
+    ReceiveReport,
     RestoreOutcome,
     StepStatus,
   } from "../lib/types";
@@ -16,9 +18,12 @@
     copy: Copy;
     captureReport: CaptureReport | null;
     restoreOutcome: RestoreOutcome | null;
+    lanSendOutcome?: LanSendOutcome | null;
+    lanReceiveReport?: ReceiveReport | null;
     error: ErrorInfo | null;
     canApplyTestedRestore: boolean;
     onApplyTestedRestore: () => void;
+    onProceedToRestore?: (archivePath: string) => void;
     onBackToSetup: () => void;
     onStartOver: () => void;
   }
@@ -27,9 +32,12 @@
     copy,
     captureReport,
     restoreOutcome,
+    lanSendOutcome = null,
+    lanReceiveReport = null,
     error,
     canApplyTestedRestore,
     onApplyTestedRestore,
+    onProceedToRestore,
     onBackToSetup,
     onStartOver,
   }: Props = $props();
@@ -49,6 +57,8 @@
   let heading = $derived.by(() => {
     if (isCancelled) return copy.summary.cancelledHeading;
     if (error || hasChecksumIssues) return copy.summary.errorHeading;
+    if (lanSendOutcome) return copy.summary.lanSendSuccessHeading;
+    if (lanReceiveReport) return copy.summary.lanReceiveSuccessHeading;
     if (captureReport) return copy.summary.backupSuccessHeading;
     if (restoreOutcome?.mode === "dry_run") return copy.summary.dryRunSuccessHeading;
     return copy.summary.restoreSuccessHeading;
@@ -294,6 +304,87 @@
     {/if}
   {/if}
 
+  <!-- Direct LAN Send Report -->
+  {#if lanSendOutcome}
+    {@const tx = lanSendOutcome.send_report}
+    <TechPanel code="REP.LAN.TX" title={copy.summary.lanSendSuccessHeading} accent="green">
+      {#snippet headerRight()}
+        <StatusPill label="SPAKE2 // VERIFIED" tone="green" />
+      {/snippet}
+
+      <dl class="divide-y divide-[var(--lmg-border)] text-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0">
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.peerRow}</dt>
+          <dd class="font-telemetry text-xs font-bold text-[var(--lmg-ink)]">{tx.peer_addr}</dd>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.filesRow}</dt>
+          <dd class="font-telemetry text-xs font-bold text-[var(--lmg-ink)]">
+            {humanBytes(tx.archive_bytes)}
+          </dd>
+        </div>
+        {#if tx.resumed_from_bytes > 0}
+          <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
+            <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.resumedRow}</dt>
+            <dd class="font-telemetry text-xs font-bold text-[var(--lmg-blue)]">
+              {humanBytes(tx.resumed_from_bytes)}
+            </dd>
+          </div>
+        {/if}
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.sha256Row}</dt>
+          <dd class="font-telemetry break-all text-xs text-[var(--lmg-ink)]">
+            {tx.archive_sha256}
+          </dd>
+        </div>
+      </dl>
+    </TechPanel>
+  {/if}
+
+  <!-- Direct LAN Receive Report -->
+  {#if lanReceiveReport}
+    <TechPanel code="REP.LAN.RX" title={copy.summary.lanReceiveSuccessHeading} accent="blue">
+      {#snippet headerRight()}
+        <StatusPill label="SHA-256 PASS" tone="green" />
+      {/snippet}
+
+      <dl class="divide-y divide-[var(--lmg-border)] text-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0">
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.peerRow}</dt>
+          <dd class="font-semibold text-[var(--lmg-ink)]">
+            {lanReceiveReport.source_device} ({lanReceiveReport.source_os})
+          </dd>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.archiveLocation}</dt>
+          <dd class="font-telemetry break-all text-xs font-bold text-[var(--lmg-ink)]">
+            {lanReceiveReport.output_path}
+          </dd>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.filesRow}</dt>
+          <dd class="font-telemetry text-xs font-bold text-[var(--lmg-ink)]">
+            {humanBytes(lanReceiveReport.archive_bytes)}
+          </dd>
+        </div>
+        {#if lanReceiveReport.resumed_from_bytes > 0}
+          <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
+            <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.resumedRow}</dt>
+            <dd class="font-telemetry text-xs font-bold text-[var(--lmg-blue)]">
+              {humanBytes(lanReceiveReport.resumed_from_bytes)}
+            </dd>
+          </div>
+        {/if}
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.sha256Row}</dt>
+          <dd class="font-telemetry break-all text-xs text-[var(--lmg-ink)]">
+            {lanReceiveReport.archive_sha256}
+          </dd>
+        </div>
+      </dl>
+    </TechPanel>
+  {/if}
+
   <div class="flex flex-wrap items-center justify-end gap-3 pt-1">
     <button
       type="button"
@@ -302,6 +393,17 @@
     >
       {copy.summary.backToSetup}
     </button>
+
+    {#if lanReceiveReport && onProceedToRestore}
+      {@const receivedPath = lanReceiveReport.output_path}
+      <button
+        type="button"
+        onclick={() => onProceedToRestore(receivedPath)}
+        class="font-display min-h-11 cursor-pointer rounded-xs bg-[#4FA860] px-5 py-2.5 text-base tracking-wider text-[#1A2D3C] shadow-2xs transition-colors hover:bg-[#8CD488]"
+      >
+        {copy.summary.proceedToRestoreNow} →
+      </button>
+    {/if}
 
     {#if canApplyTestedRestore && restoreOutcome?.mode === "dry_run" && restoreOutcome.plan.issues.length === 0}
       <button
