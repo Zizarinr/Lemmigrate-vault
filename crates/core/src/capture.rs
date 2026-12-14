@@ -9,6 +9,7 @@
 //! no wireless adapter, or a locked file still produces a restorable archive —
 //! what was missed is reported instead.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -72,6 +73,10 @@ pub struct CaptureOptions {
     pub directories: Vec<PathBuf>,
     /// Which optional system categories to include alongside `directories`.
     pub selection: Selection,
+    /// Optional canonical archive folder aliases for relocated Windows Known
+    /// Folders (e.g. `C:\Users\ASUS\OneDrive\Dokumen` -> `"Documents"`).
+    #[serde(default)]
+    pub folder_names: BTreeMap<PathBuf, String>,
 }
 
 /// How one optional capture or restore step turned out.
@@ -175,7 +180,18 @@ pub fn run_with_progress(
     cancel.check()?;
     let wallpaper = capture_wallpaper(options, runner, staging.path());
 
-    let scan = scanner::scan_all_with_progress(&options.directories, sink, cancel)?;
+    let mut named_dirs = Vec::with_capacity(options.directories.len());
+    for dir in &options.directories {
+        let alias = options.folder_names.get(dir).cloned().or_else(|| {
+            dir.file_name()
+                .map(|leaf| leaf.to_string_lossy().into_owned())
+        });
+        let name = alias.ok_or_else(|| Error::UnsafeArchivePath {
+            detail: format!("cannot derive a folder name for `{}`", dir.display()),
+        })?;
+        named_dirs.push((name, dir.clone()));
+    }
+    let scan = scanner::scan_named_with_progress(&named_dirs, sink, cancel)?;
 
     let mut manifest = Manifest::new(&source_os)
         .with_apps(apps.is_done())
@@ -398,6 +414,7 @@ mod tests {
                 wallpaper: false,
                 ..Selection::all()
             },
+            folder_names: BTreeMap::new(),
         }
     }
 

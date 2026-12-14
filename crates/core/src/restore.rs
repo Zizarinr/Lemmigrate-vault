@@ -10,6 +10,7 @@
 //! reviews is the exact plan that would run — not a separate code path that can
 //! drift from it.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,15 +19,13 @@ use tempfile::TempDir;
 
 use crate::capture::{Selection, StepStatus};
 use crate::error::{Error, Result, ResultExt as _};
+use crate::known_folders::{self, RESCUE_DIR_NAME};
 use crate::manifest::{self, Manifest, VerificationIssue};
 use crate::packager;
 use crate::process::CommandRunner;
 use crate::progress::{CancelToken, NoopProgress, ProgressEvent, ProgressPhase, ProgressSink};
-use crate::scanner::FILES_PREFIX;
+use crate::scanner::{FILES_PREFIX, SkippedFile};
 use crate::{wallpaper, wifi, winget};
-
-/// Where a restored wallpaper is installed, relative to the destination.
-const WALLPAPER_DIR: &str = "Pictures/Lemmigrate";
 
 /// Policy controlling whether existing destination files may be overwritten.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +58,24 @@ pub struct RestoreOptions {
     pub overwrite: OverwritePolicy,
     /// Which optional categories (`apps`, `wifi`, `wallpaper`) to apply.
     pub selection: Selection,
+    /// Optional per-folder Known Folder destinations resolved from Windows
+    /// `User Shell Folders` (e.g. `"Documents"` -> `C:\Users\ASUS\OneDrive\Dokumen`).
+    #[serde(default)]
+    pub folder_targets: BTreeMap<String, PathBuf>,
+}
+
+/// Records a top-level folder that was automatically redirected to a safe
+/// rescue directory because its configured target path was broken or missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRedirect {
+    /// Canonical archive folder name (e.g. `"Videos"`).
+    pub folder: String,
+    /// Unusable destination path that was avoided.
+    pub original_target: PathBuf,
+    /// Safe rescue folder used instead (under `Lemmigrate-Restored`).
+    pub fallback_target: PathBuf,
+    /// Human-readable reason why `original_target` could not be used.
+    pub reason: String,
 }
 
 /// What would happen to one file.
@@ -100,6 +117,10 @@ pub struct RestorePlan {
     /// Files whose checksum did not match, or that are missing. A non-empty
     /// list blocks [`PreparedRestore::apply`].
     pub issues: Vec<VerificationIssue>,
+    /// Folders automatically redirected to `Lemmigrate-Restored/<Folder>` due to
+    /// broken NTFS junctions or missing secondary drives on the target PC.
+    #[serde(default)]
+    pub redirected_folders: Vec<FolderRedirect>,
 }
 
 impl RestorePlan {
@@ -143,6 +164,13 @@ pub struct RestoreReport {
     /// Wi-Fi profiles that failed to import, with the reason. One bad profile
     /// does not stop the others.
     pub wifi_failures: Vec<String>,
+    /// Folders redirected to `Lemmigrate-Restored/<Folder>` during planning or execution.
+    #[serde(default)]
+    pub redirected_folders: Vec<FolderRedirect>,
+    /// Individual user files that could not be written even after fallback rescue,
+    /// recorded non-fatally so the rest of the migration completes.
+    #[serde(default)]
+    pub file_failures: Vec<SkippedFile>,
 }
 
 /// An extracted, verified archive and the plan derived from it.
@@ -207,7 +235,9 @@ impl PreparedRestore {
             });
         }
 
-        let (files_written, bytes_written) = self.restore_files(sink, cancel)?;
+        let mut redirects = self.plan.redirected_folders.clone();
+        let (files_written, bytes_written, file_failures) =
+            self.restore_files(&options.destination, &mut redirects, sink, cancel)?;
         cancel.check()?;
 
         let (wifi, wifi_failures) = self.restore_wifi(options, runner, sink, cancel)?;
@@ -227,6 +257,8 @@ impl PreparedRestore {
             wifi,
             wallpaper,
             wifi_failures,
+            redirected_folders: redirects,
+            file_failures,
         })
     }
 
@@ -259,7 +291,13 @@ impl PreparedRestore {
         }
     }
 
-    fn restore_files(&self, sink: &dyn ProgressSink, cancel: &CancelToken) -> Result<(usize, u64)> {
+    fn restore_files(
+        &self,
+        destination_root: &Path,
+        redirects: &mut Vec<FolderRedirect>,
+        sink: &dyn ProgressSink,
+        cancel: &CancelToken,
+    ) -> Result<(usize, u64, Vec<SkippedFile>)> {
         let total_to_write = self.plan.files_to_write();
         let total_bytes: u64 = self
             .plan
@@ -282,6 +320,8 @@ impl PreparedRestore {
 
         let mut written = 0usize;
         let mut bytes = 0u64;
+        let mut failures = Vec::new();
+        let prefix = format!("{FILES_PREFIX}/");
 
         for file in &self.plan.files {
             cancel.check()?;
@@ -290,29 +330,53 @@ impl PreparedRestore {
             }
 
             let source = manifest::resolve_under(self.staging.path(), &file.archive_path);
-            if let Some(parent) = file.destination.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("failed to create `{}`", parent.display()))?;
-            }
+            match copy_to_target(&source, &file.destination) {
+                Ok(copied) => {
+                    bytes += copied;
+                    written += 1;
+                }
+                Err(primary_err) => {
+                    // Emergency mid-flight rescue: if the target folder fails at
+                    // write time (e.g. broken junction, Controlled Folder Access
+                    // on a protected library, or detached secondary drive), try
+                    // rescuing the file under `<destination>\Lemmigrate-Restored\<rel>`.
+                    let rel = file
+                        .archive_path
+                        .strip_prefix(&prefix)
+                        .unwrap_or(&file.archive_path);
+                    let rescue_dest =
+                        manifest::resolve_under(&destination_root.join(RESCUE_DIR_NAME), rel);
 
-            bytes += fs::copy(&source, &file.destination).with_context(|| {
-                format!(
-                    "failed to restore `{}` to `{}`",
-                    file.archive_path,
-                    file.destination.display()
-                )
-            })?;
-            written += 1;
+                    if rescue_dest != file.destination
+                        && let Ok(copied) = copy_to_target(&source, &rescue_dest)
+                    {
+                        bytes += copied;
+                        written += 1;
+                        record_emergency_redirect(
+                            redirects,
+                            rel,
+                            &file.destination,
+                            destination_root,
+                            &primary_err.to_string(),
+                        );
+                    } else {
+                        failures.push(SkippedFile {
+                            source: file.destination.clone(),
+                            reason: primary_err.to_string(),
+                        });
+                    }
+                }
+            }
 
             sink.on_progress(
                 &ProgressEvent::phase(ProgressPhase::RestoringFiles)
                     .with_totals(total_to_write, total_bytes)
-                    .with_done(written, bytes)
+                    .with_done(written + failures.len(), bytes)
                     .with_item(file.destination.display().to_string()),
             );
         }
 
-        Ok((written, bytes))
+        Ok((written, bytes, failures))
     }
 
     /// Imports each Wi-Fi profile, collecting failures instead of aborting.
@@ -440,7 +504,7 @@ pub fn prepare_with_progress(
     let manifest = Manifest::read_from(&staging.path().join(manifest::MANIFEST_FILE_NAME))?;
     let issues = manifest.verify_files_with_progress(staging.path(), sink, cancel)?;
 
-    let files = plan_files(&manifest, staging.path(), options)?;
+    let (files, redirected_folders) = plan_files(&manifest, staging.path(), options)?;
     let packages = plan_packages(&manifest, staging.path());
     let wifi_profiles = plan_wifi(&manifest, staging.path());
     let wallpaper = plan_wallpaper(staging.path(), options);
@@ -454,6 +518,7 @@ pub fn prepare_with_progress(
             wifi_profiles,
             wallpaper,
             issues,
+            redirected_folders,
         },
     })
 }
@@ -466,20 +531,33 @@ fn plan_wallpaper(staging: &Path, options: &RestoreOptions) -> Option<PathBuf> {
     let source = wallpaper::find_in(staging)?;
     let file_name = source.file_name()?.to_str()?;
 
-    Some(manifest::resolve_under(
-        &options.destination,
-        &format!("{WALLPAPER_DIR}/{file_name}"),
-    ))
+    let pictures_root = options
+        .folder_targets
+        .get("Pictures")
+        .cloned()
+        .unwrap_or_else(|| options.destination.join("Pictures"));
+
+    let base_pictures = if known_folders::check_target_directory_health(&pictures_root).is_ok() {
+        pictures_root
+    } else {
+        options.destination.join(RESCUE_DIR_NAME).join("Pictures")
+    };
+
+    Some(base_pictures.join("Lemmigrate").join(file_name))
 }
 
-/// Maps the archive's `files/` tree onto the destination.
+/// Maps the archive's `files/` tree onto the destination, honouring healthy
+/// Windows `User Shell Folders` mappings and automatically redirecting folders
+/// whose target root is a broken junction or missing secondary drive.
 fn plan_files(
     manifest: &Manifest,
     staging: &Path,
     options: &RestoreOptions,
-) -> Result<Vec<PlannedFile>> {
+) -> Result<(Vec<PlannedFile>, Vec<FolderRedirect>)> {
     let prefix = format!("{FILES_PREFIX}/");
     let mut planned = Vec::new();
+    let mut resolved_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut redirects: Vec<FolderRedirect> = Vec::new();
 
     for entry in &manifest.files {
         let Some(relative) = entry.relative_path.strip_prefix(&prefix) else {
@@ -490,7 +568,8 @@ fn plan_files(
         // The archive path was validated on extraction; re-anchor it here so a
         // manifest entry cannot redirect the write either.
         let relative = crate::manifest::normalize_archive_path(Path::new(relative))?;
-        let destination = manifest::resolve_under(&options.destination, &relative);
+        let destination =
+            resolve_planned_destination(&relative, options, &mut resolved_roots, &mut redirects);
 
         let action = if !destination.exists() {
             FileAction::Create
@@ -510,7 +589,95 @@ fn plan_files(
         }
     }
 
-    Ok(planned)
+    Ok((planned, redirects))
+}
+
+fn resolve_planned_destination(
+    relative: &str,
+    options: &RestoreOptions,
+    resolved_roots: &mut BTreeMap<String, PathBuf>,
+    redirects: &mut Vec<FolderRedirect>,
+) -> PathBuf {
+    let Some((top_folder, rest)) = relative.split_once('/') else {
+        return manifest::resolve_under(&options.destination, relative);
+    };
+
+    let root = resolved_roots
+        .entry(top_folder.to_string())
+        .or_insert_with(|| choose_healthy_folder_root(top_folder, options, redirects));
+
+    manifest::resolve_under(root, rest)
+}
+
+fn choose_healthy_folder_root(
+    top_folder: &str,
+    options: &RestoreOptions,
+    redirects: &mut Vec<FolderRedirect>,
+) -> PathBuf {
+    let default_root = manifest::resolve_under(&options.destination, top_folder);
+    let preferred = options
+        .folder_targets
+        .get(top_folder)
+        .cloned()
+        .unwrap_or_else(|| default_root.clone());
+
+    match known_folders::check_target_directory_health(&preferred) {
+        Ok(()) => preferred,
+        Err(reason) => {
+            // If a redirected Shell Folder (e.g. `D:\Videos`) is offline, try
+            // `<destination>\Videos` next before falling back to `Lemmigrate-Restored`.
+            if preferred != default_root
+                && known_folders::check_target_directory_health(&default_root).is_ok()
+            {
+                redirects.push(FolderRedirect {
+                    folder: top_folder.to_string(),
+                    original_target: preferred,
+                    fallback_target: default_root.clone(),
+                    reason,
+                });
+                return default_root;
+            }
+
+            let rescue = options.destination.join(RESCUE_DIR_NAME).join(top_folder);
+            redirects.push(FolderRedirect {
+                folder: top_folder.to_string(),
+                original_target: preferred,
+                fallback_target: rescue.clone(),
+                reason,
+            });
+            rescue
+        }
+    }
+}
+
+fn copy_to_target(source: &Path, destination: &Path) -> std::io::Result<u64> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(source, destination)
+}
+
+fn record_emergency_redirect(
+    redirects: &mut Vec<FolderRedirect>,
+    rel: &str,
+    failed_dest: &Path,
+    destination_root: &Path,
+    reason: &str,
+) {
+    let top_folder = rel.split('/').next().unwrap_or(rel);
+    if redirects.iter().any(|r| r.folder == top_folder) {
+        return;
+    }
+    let orig = failed_dest
+        .parent()
+        .map_or_else(|| failed_dest.to_path_buf(), Path::to_path_buf);
+    let fallback = destination_root.join(RESCUE_DIR_NAME).join(top_folder);
+    redirects.push(FolderRedirect {
+        folder: top_folder.to_string(),
+        original_target: orig,
+        fallback_target: fallback,
+        reason: reason.to_string(),
+    });
 }
 
 fn plan_packages(manifest: &Manifest, staging: &Path) -> Vec<String> {
@@ -603,6 +770,7 @@ mod tests {
                     wallpaper: false,
                     ..Selection::all()
                 },
+                folder_names: BTreeMap::new(),
             },
             &runner,
         )
@@ -620,6 +788,7 @@ mod tests {
                 wallpaper: false,
                 ..Selection::all()
             },
+            folder_targets: BTreeMap::new(),
         }
     }
 
@@ -946,6 +1115,7 @@ mod tests {
                     wallpaper: true,
                     ..Selection::none()
                 },
+                folder_names: BTreeMap::new(),
             },
             &runner,
         )
@@ -1087,6 +1257,38 @@ mod tests {
                 ProgressPhase::RestoringApps,
                 ProgressPhase::Completed,
             ]
+        );
+    }
+
+    #[test]
+    fn redirects_broken_target_folder_to_lemmigrate_restored_without_aborting() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+
+        // Simulate `C:\Users\ASUS\Documents` blocked by a broken path/file collision
+        // or pointing to a non-existent drive in `folder_targets`.
+        fs::write(target.path().join("Documents"), b"broken blocker").unwrap();
+
+        let mut opts = options(&archive, target.path());
+        opts.selection = Selection::none();
+        opts.folder_targets
+            .insert("Documents".to_string(), target.path().join("Documents"));
+
+        let prepared = prepare(&opts).unwrap();
+        assert_eq!(prepared.plan().redirected_folders.len(), 1);
+        assert_eq!(prepared.plan().redirected_folders[0].folder, "Documents");
+
+        let report = prepared.apply(&opts, &FakeRunner::new()).unwrap();
+        assert_eq!(report.files_written, 2);
+        assert_eq!(report.file_failures, [] as [SkippedFile; 0]);
+        assert_eq!(
+            fs::read_to_string(
+                target
+                    .path()
+                    .join("Lemmigrate-Restored/Documents/notes.txt")
+            )
+            .unwrap(),
+            "abc"
         );
     }
 }

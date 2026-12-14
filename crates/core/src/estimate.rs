@@ -20,7 +20,7 @@ use crate::error::Result;
 use crate::process::CommandRunner;
 use crate::progress::{CancelToken, NoopProgress, ProgressEvent, ProgressPhase, ProgressSink};
 use crate::scanner::DEFAULT_USER_DIRS;
-use crate::{capture, elevation, wallpaper, wifi, winget};
+use crate::{KnownFolders, capture, elevation, wallpaper, wifi, winget};
 
 /// Metadata-only size summary of a single candidate user folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +86,17 @@ pub fn standard_profile_paths(home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Resolves the 6 standard user folders `(canonical_name, actual_path)` on a
+/// live Windows host by consulting `User Shell Folders` (handling `OneDrive` KFM
+/// and secondary-drive relocations) with fallback to `<home>\<Name>`.
+#[must_use]
+pub fn standard_named_profile_paths(
+    home: &Path,
+    runner: &dyn CommandRunner,
+) -> Vec<(String, PathBuf)> {
+    KnownFolders::resolve_for_source(home, runner).ordered_paths()
+}
+
 /// Estimates the file count and byte size of one directory via metadata only.
 ///
 /// A non-existent directory is reported with `exists: false` and zero counts
@@ -105,13 +116,28 @@ pub fn estimate_folder(path: &Path) -> Result<FolderEstimate> {
 ///
 /// Returns [`crate::Error::Cancelled`] if `cancel` is triggered mid-walk.
 pub fn estimate_folder_with_cancel(path: &Path, cancel: &CancelToken) -> Result<FolderEstimate> {
-    cancel.check()?;
     let name = path.file_name().map_or_else(
         || path.display().to_string(),
         |leaf| leaf.to_string_lossy().into_owned(),
     );
+    estimate_named_folder_with_cancel(&name, path, cancel)
+}
 
-    if !path.is_dir() {
+/// Estimates one directory under an explicit `display_name` (such as
+/// `"Documents"` for a folder relocated to `OneDrive\Dokumen`).
+///
+/// # Errors
+///
+/// Returns [`crate::Error::Cancelled`] if `cancel` is triggered mid-walk.
+pub fn estimate_named_folder_with_cancel(
+    display_name: &str,
+    path: &Path,
+    cancel: &CancelToken,
+) -> Result<FolderEstimate> {
+    cancel.check()?;
+    let name = display_name.to_string();
+
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_dir()) {
         return Ok(FolderEstimate {
             name,
             path: path.to_path_buf(),
@@ -186,6 +212,31 @@ pub fn estimate_source_with_progress(
     sink: &dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<SourceEstimate> {
+    let named: Vec<(String, PathBuf)> = directories
+        .iter()
+        .map(|dir| {
+            let name = dir.file_name().map_or_else(
+                || dir.display().to_string(),
+                |leaf| leaf.to_string_lossy().into_owned(),
+            );
+            (name, dir.clone())
+        })
+        .collect();
+    estimate_named_source_with_progress(&named, runner, sink, cancel)
+}
+
+/// Probes the source machine's migratable categories and sizes explicitly named
+/// `(canonical_name, actual_path)` directory pairs.
+///
+/// # Errors
+///
+/// Returns [`crate::Error::Cancelled`] if `cancel` is triggered.
+pub fn estimate_named_source_with_progress(
+    directories: &[(String, PathBuf)],
+    runner: &dyn CommandRunner,
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<SourceEstimate> {
     cancel.check()?;
     sink.on_progress(
         &ProgressEvent::phase(ProgressPhase::Estimating).with_totals(directories.len(), 0),
@@ -213,8 +264,8 @@ pub fn estimate_source_with_progress(
     let mut total_files = 0usize;
     let mut folder_bytes = 0u64;
 
-    for (index, dir) in directories.iter().enumerate() {
-        let estimate = estimate_folder_with_cancel(dir, cancel)?;
+    for (index, (display_name, dir)) in directories.iter().enumerate() {
+        let estimate = estimate_named_folder_with_cancel(display_name, dir, cancel)?;
         total_files += estimate.files;
         folder_bytes += estimate.bytes;
 

@@ -163,6 +163,8 @@ export interface Copy {
     skippedFilesTitle: (count: number) => string;
     checksumIssuesTitle: (count: number) => string;
     wifiFailuresTitle: (count: number) => string;
+    redirectedFoldersTitle: (count: number) => string;
+    fileFailuresTitle: (count: number) => string;
     dryRunSummaryStats: (toWrite: number, toSkip: number) => string;
     runRealRestoreNow: string;
     technicalDetail: string;
@@ -350,6 +352,8 @@ export const DICTIONARY: Record<Locale, Copy> = {
       skippedFilesTitle: (n) => `${n} file tidak dapat dibaca (biasanya sedang dikunci program lain)`,
       checksumIssuesTitle: (n) => `${n} file gagal verifikasi SHA-256`,
       wifiFailuresTitle: (n) => `${n} profil Wi-Fi gagal diimpor`,
+      redirectedFoldersTitle: (n) => `${n} folder dialihkan otomatis ke folder penyelamatan karena lokasi tujuan rusak/tidak ditemukan`,
+      fileFailuresTitle: (n) => `${n} file tidak dapat ditulis ke tujuan (file lainnya tetap berhasil dipulihkan)`,
       dryRunSummaryStats: (w, s) => `${w.toLocaleString("id-ID")} file siap ditulis, ${s.toLocaleString("id-ID")} file sudah ada dan akan dipertahankan.`,
       runRealRestoreNow: "Lanjutkan Pemulihan Sungguhan Sekarang",
       technicalDetail: "Rincian teknis",
@@ -535,6 +539,8 @@ export const DICTIONARY: Record<Locale, Copy> = {
       skippedFilesTitle: (n) => `${n} file(s) could not be read (typically locked by a running app)`,
       checksumIssuesTitle: (n) => `${n} file(s) failed SHA-256 verification`,
       wifiFailuresTitle: (n) => `${n} Wi-Fi profile(s) failed to import`,
+      redirectedFoldersTitle: (n) => `${n} folder(s) automatically rescued to fallback directory due to broken/missing target path`,
+      fileFailuresTitle: (n) => `${n} file(s) could not be written (all remaining items restored cleanly)`,
       dryRunSummaryStats: (w, s) => `${w.toLocaleString("en-US")} file(s) ready to write, ${s.toLocaleString("en-US")} existing file(s) preserved.`,
       runRealRestoreNow: "Apply Full Restore Now",
       technicalDetail: "Technical details",

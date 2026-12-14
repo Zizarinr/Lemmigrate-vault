@@ -72,19 +72,30 @@ pub trait CommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput>;
 }
 
+/// Windows process creation flag suppressing transient console windows when a
+/// GUI-subsystem parent (`lemmigrate-gui.exe`) spawns console tools (`cmd`,
+/// `net`, `winget`, `netsh`, `reg`, `powershell.exe`).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Runs commands for real via [`std::process::Command`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput> {
-        let output = Command::new(program)
-            .args(args)
-            .output()
-            .map_err(|source| Error::CommandLaunch {
-                program: program.to_string(),
-                source,
-            })?;
+        let mut command = Command::new(program);
+        command.args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let output = command.output().map_err(|source| Error::CommandLaunch {
+            program: program.to_string(),
+            source,
+        })?;
 
         Ok(CommandOutput {
             program: program.to_string(),

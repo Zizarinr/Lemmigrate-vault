@@ -127,6 +127,13 @@ export interface VerificationIssue {
   kind: IssueKind;
 }
 
+export interface FolderRedirect {
+  folder: string;
+  original_target: string;
+  fallback_target: string;
+  reason: string;
+}
+
 export interface RestorePlan {
   manifest: Manifest;
   files: PlannedFile[];
@@ -134,6 +141,7 @@ export interface RestorePlan {
   wifi_profiles: string[];
   wallpaper: string | null;
   issues: VerificationIssue[];
+  redirected_folders: FolderRedirect[];
 }
 
 export interface RestoreReport {
@@ -144,6 +152,8 @@ export interface RestoreReport {
   wifi: StepStatus;
   wallpaper: StepStatus;
   wifi_failures: string[];
+  redirected_folders: FolderRedirect[];
+  file_failures: SkippedFile[];
 }
 
 export type RestoreOutcome =

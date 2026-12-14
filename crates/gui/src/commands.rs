@@ -5,6 +5,7 @@
     reason = "Tauri command macro injection requires owned State, AppHandle, and Channel arguments"
 )]
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use lemmigrate_core::process::{CommandRunner as _, SystemRunner};
 use lemmigrate_core::progress::ProgressEvent;
 use lemmigrate_core::restore::{self, OverwritePolicy, RestoreOptions, RestorePlan, RestoreReport};
 use lemmigrate_core::{
-    DEFAULT_USER_DIRS, ErrorInfo, ModuleDescriptor, elevation, modules, wifi, winget,
+    DEFAULT_USER_DIRS, ErrorInfo, KnownFolders, ModuleDescriptor, elevation, modules, wifi, winget,
 };
 
 use crate::state::MigrationState;
@@ -182,17 +183,22 @@ pub async fn estimate_machine(
     run_blocking(move || {
         let _guard = guard;
         let home = user_profile_path()?;
-        let paths = match directories {
-            Some(list) if !list.is_empty() => list.into_iter().map(PathBuf::from).collect(),
-            _ => estimate::standard_profile_paths(&home),
-        };
-
         let sink = |event: &ProgressEvent| {
             let _ = on_event.send(event.clone());
         };
 
-        estimate::estimate_source_with_progress(&paths, &SystemRunner, &sink, &cancel)
-            .map_err(ErrorInfo::from)
+        match directories {
+            Some(list) if !list.is_empty() => {
+                let paths: Vec<PathBuf> = list.into_iter().map(PathBuf::from).collect();
+                estimate::estimate_source_with_progress(&paths, &SystemRunner, &sink, &cancel)
+                    .map_err(ErrorInfo::from)
+            }
+            _ => {
+                let named = estimate::standard_named_profile_paths(&home, &SystemRunner);
+                estimate::estimate_named_source_with_progress(&named, &SystemRunner, &sink, &cancel)
+                    .map_err(ErrorInfo::from)
+            }
+        }
     })
     .await
 }
@@ -247,11 +253,13 @@ pub async fn start_capture(
         let archive_path = ensure_lmg_extension(PathBuf::from(request.archive_path.trim()));
         let directories: Vec<PathBuf> =
             request.directories.into_iter().map(PathBuf::from).collect();
+        let folder_names = resolve_source_folder_aliases();
 
         let options = CaptureOptions {
             archive_path,
             directories,
             selection: request.selection,
+            folder_names,
         };
 
         let sink = |event: &ProgressEvent| {
@@ -280,9 +288,20 @@ pub async fn start_restore(
 
     run_blocking(move || {
         let _guard = guard;
-        let destination = match request.destination {
-            Some(ref custom) if !custom.trim().is_empty() => PathBuf::from(custom.trim()),
-            _ => user_profile_path()?,
+        let home = user_profile_path()?;
+        let (destination, use_known_folders) = match request.destination {
+            Some(ref custom) if !custom.trim().is_empty() => {
+                let chosen = PathBuf::from(custom.trim());
+                let is_default_home = same_windows_path(&chosen, &home);
+                (chosen, is_default_home)
+            }
+            _ => (home.clone(), true),
+        };
+
+        let folder_targets = if use_known_folders {
+            KnownFolders::resolve_for_target(&home, &SystemRunner)
+        } else {
+            BTreeMap::new()
         };
 
         let overwrite = if request.overwrite {
@@ -296,6 +315,7 @@ pub async fn start_restore(
             destination,
             overwrite,
             selection: request.selection,
+            folder_targets,
         };
 
         let sink = |event: &ProgressEvent| {
@@ -410,6 +430,7 @@ pub async fn start_lan_send(
                 archive_path: staged_lmg.clone(),
                 directories,
                 selection: request.selection,
+                folder_names: resolve_source_folder_aliases(),
             };
             let report =
                 capture::run_with_progress(&cap_opts, &SystemRunner, &progress_sink, &cancel)
@@ -475,9 +496,39 @@ pub async fn start_lan_receive(
 
 fn default_lan_download_path() -> Result<PathBuf, ErrorInfo> {
     let home = user_profile_path()?;
-    let downloads = home.join("Downloads");
-    let dir = if downloads.is_dir() { downloads } else { home };
+    let known = KnownFolders::resolve_for_target(&home, &SystemRunner);
+    let downloads = known
+        .get("Downloads")
+        .cloned()
+        .unwrap_or_else(|| home.join("Downloads"));
+    let dir = if std::fs::metadata(&downloads).is_ok_and(|m| m.is_dir()) {
+        downloads
+    } else {
+        home
+    };
     Ok(dir.join("Lemmigrate-Transfer.lmg"))
+}
+
+fn resolve_source_folder_aliases() -> BTreeMap<PathBuf, String> {
+    let Ok(home) = user_profile_path() else {
+        return BTreeMap::new();
+    };
+    let known = KnownFolders::resolve_for_source(&home, &SystemRunner);
+    let mut aliases = BTreeMap::new();
+    for (canonical, path) in known.ordered_paths() {
+        aliases.insert(path, canonical);
+    }
+    aliases
+}
+
+fn same_windows_path(left: &Path, right: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .replace('/', "\\")
+            .to_lowercase()
+    };
+    norm(left) == norm(right)
 }
 
 /// Signals the currently running capture, restore, or estimate job to abort.

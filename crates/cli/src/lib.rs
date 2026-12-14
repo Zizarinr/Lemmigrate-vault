@@ -39,11 +39,12 @@ pub fn execute(cli: Cli, runner: &dyn CommandRunner, raw_args: &[OsString]) -> R
 }
 
 fn run_estimate(command: &args::Estimate, runner: &dyn CommandRunner) -> Result<()> {
-    let directories = command.resolve_paths()?;
+    let named_dirs = command.resolve_named_paths(runner)?;
     let progress = TerminalProgress::stderr();
     let cancel = CancelToken::new();
 
-    let summary = estimate::estimate_source_with_progress(&directories, runner, &progress, &cancel);
+    let summary =
+        estimate::estimate_named_source_with_progress(&named_dirs, runner, &progress, &cancel);
     progress.clear();
 
     let summary = summary?;
@@ -52,7 +53,7 @@ fn run_estimate(command: &args::Estimate, runner: &dyn CommandRunner) -> Result<
 }
 
 fn run_capture(command: args::Capture, runner: &dyn CommandRunner) -> Result<()> {
-    let options = command.into_options()?;
+    let options = command.into_options_with_runner(runner)?;
 
     println!("Capturing to {}", options.archive_path.display());
     for directory in &options.directories {
@@ -85,7 +86,7 @@ fn run_restore(
 ) -> Result<()> {
     let dry_run = command.dry_run;
     let request_elevate = command.elevate;
-    let options = command.into_options()?;
+    let options = command.into_options_with_runner(runner)?;
 
     let needs_system_privileges = !dry_run && options.selection.any_requires_admin();
 
@@ -156,7 +157,7 @@ fn run_send(command: &args::Send, runner: &dyn CommandRunner) -> Result<()> {
         let temp_dir =
             tempfile::tempdir().context("failed to create temporary directory for LAN capture")?;
         let temp_archive = temp_dir.path().join("lan-transfer.lmg");
-        let capture_opts = command.to_on_the_fly_capture_options(temp_archive.clone())?;
+        let capture_opts = command.to_on_the_fly_capture_options(temp_archive.clone(), runner)?;
 
         println!("Preparing live migration archive for LAN transfer...");
         let progress = TerminalProgress::stderr();
@@ -276,7 +277,7 @@ fn run_receive(
         return Ok(());
     }
 
-    let restore_opts = command.to_restore_options(output_path)?;
+    let restore_opts = command.to_restore_options(output_path, runner)?;
     let prepared = restore::prepare_with_progress(&restore_opts, &progress, &cancel);
     progress.clear();
     let prepared = prepared?;

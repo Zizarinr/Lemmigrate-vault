@@ -322,6 +322,23 @@ pub fn format_plan(plan: &RestorePlan, options: &RestoreOptions, dry_run: bool) 
         write_remainder(&mut out, plan.issues.len());
     }
 
+    if !plan.redirected_folders.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nNote: {} folder(s) redirected due to broken/unavailable target paths:",
+            plan.redirected_folders.len()
+        );
+        for redir in &plan.redirected_folders {
+            let _ = writeln!(
+                out,
+                "  {} -> {} ({})",
+                redir.original_target.display(),
+                redir.fallback_target.display(),
+                redir.reason
+            );
+        }
+    }
+
     let _ = writeln!(out, "\nFiles into {}", options.destination.display());
     let _ = writeln!(
         out,
@@ -410,6 +427,35 @@ pub fn format_restore(report: &RestoreReport) -> String {
             let _ = writeln!(out, "  {failure}");
         }
         write_remainder(&mut out, report.wifi_failures.len());
+    }
+
+    if !report.redirected_folders.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{} folder(s) rescued to fallback locations:",
+            report.redirected_folders.len()
+        );
+        for redir in &report.redirected_folders {
+            let _ = writeln!(
+                out,
+                "  {} -> {} ({})",
+                redir.folder,
+                redir.fallback_target.display(),
+                redir.reason
+            );
+        }
+    }
+
+    if !report.file_failures.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{} file(s) could not be written:",
+            report.file_failures.len()
+        );
+        for failed in report.file_failures.iter().take(PREVIEW_LIMIT) {
+            let _ = writeln!(out, "  {} — {}", failed.source.display(), failed.reason);
+        }
+        write_remainder(&mut out, report.file_failures.len());
     }
 
     let _ = writeln!(out, "\nDone.");

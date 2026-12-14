@@ -3,17 +3,18 @@
 //! All host environment resolution (`%USERPROFILE%`, default profile folders)
 //! happens here so `lemmigrate_core` stays free of implicit environment lookups.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 
-use lemmigrate_core::DEFAULT_USER_DIRS;
 use lemmigrate_core::capture::{CaptureOptions, Selection};
-use lemmigrate_core::estimate;
 use lemmigrate_core::packager::ARCHIVE_EXTENSION;
+use lemmigrate_core::process::CommandRunner;
 use lemmigrate_core::restore::{OverwritePolicy, RestoreOptions};
+use lemmigrate_core::{DEFAULT_USER_DIRS, KnownFolders, estimate};
 
 /// Top-level `lemmigrate` CLI parser.
 #[derive(Debug, Parser)]
@@ -64,6 +65,34 @@ impl Estimate {
     pub fn resolve_paths(&self) -> Result<Vec<PathBuf>> {
         let home = user_profile()?;
         self.resolve_paths_with_home(&home)
+    }
+
+    /// Resolves `(display_name, path)` pairs against `%USERPROFILE%`, consulting
+    /// Windows `User Shell Folders` via `runner` when `--dirs` is omitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `%USERPROFILE%` is unset or `--dirs` contains an
+    /// empty entry.
+    pub fn resolve_named_paths(
+        &self,
+        runner: &dyn CommandRunner,
+    ) -> Result<Vec<(String, PathBuf)>> {
+        let home = user_profile()?;
+        if self.dirs.is_none() {
+            return Ok(estimate::standard_named_profile_paths(&home, runner));
+        }
+        let paths = self.resolve_paths_with_home(&home)?;
+        Ok(paths
+            .into_iter()
+            .map(|p| {
+                let name = p.file_name().map_or_else(
+                    || p.display().to_string(),
+                    |leaf| leaf.to_string_lossy().into_owned(),
+                );
+                (name, p)
+            })
+            .collect())
     }
 
     /// Resolves candidate folders to size against an explicit `home` directory.
@@ -137,6 +166,17 @@ impl Capture {
         self.into_options_with_home(&home)
     }
 
+    /// Resolves CLI flags against `%USERPROFILE%` and Windows `User Shell Folders`
+    /// (preserving canonical archive folder names for `OneDrive`/secondary-drive folders).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `%USERPROFILE%` is unset or requested folders are missing.
+    pub fn into_options_with_runner(self, runner: &dyn CommandRunner) -> Result<CaptureOptions> {
+        let home = user_profile()?;
+        self.into_options_with_known(&home, &KnownFolders::resolve_for_source(&home, runner))
+    }
+
     /// Resolves CLI flags against an explicit profile root (used by tests and [`Self::into_options`]).
     ///
     /// # Errors
@@ -144,7 +184,12 @@ impl Capture {
     /// Returns an error if an explicitly requested folder is missing, or if
     /// none of the default profile folders exist under `home`.
     pub fn into_options_with_home(self, home: &Path) -> Result<CaptureOptions> {
-        let directories = resolve_capture_directories(home, self.dirs.as_deref())?;
+        self.into_options_with_known(home, &KnownFolders::fallback(home))
+    }
+
+    fn into_options_with_known(self, home: &Path, known: &KnownFolders) -> Result<CaptureOptions> {
+        let (directories, folder_names) =
+            resolve_capture_directories_with_known(home, self.dirs.as_deref(), known)?;
 
         Ok(CaptureOptions {
             archive_path: with_archive_extension(self.out),
@@ -154,6 +199,7 @@ impl Capture {
                 wifi: !self.no_wifi,
                 wallpaper: !self.no_wallpaper,
             },
+            folder_names,
         })
     }
 }
@@ -228,13 +274,33 @@ impl Restore {
     /// Returns an error if the archive file does not exist or `%USERPROFILE%`
     /// cannot be resolved when `--to` is omitted.
     pub fn into_options(self) -> Result<RestoreOptions> {
+        self.into_options_internal(None)
+    }
+
+    /// Converts CLI flags into [`RestoreOptions`], resolving Windows `User Shell Folders`
+    /// when `--to` is omitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the archive file does not exist or `%USERPROFILE%`
+    /// cannot be resolved when `--to` is omitted.
+    pub fn into_options_with_runner(self, runner: &dyn CommandRunner) -> Result<RestoreOptions> {
+        self.into_options_internal(Some(runner))
+    }
+
+    fn into_options_internal(self, runner: Option<&dyn CommandRunner>) -> Result<RestoreOptions> {
         if !self.input.is_file() {
             bail!("no archive at `{}`", self.input.display());
         }
 
-        let destination = match self.to {
-            Some(destination) => destination,
-            None => user_profile()?,
+        let (destination, folder_targets) = if let Some(destination) = self.to {
+            (destination, BTreeMap::new())
+        } else {
+            let home = user_profile()?;
+            let targets = runner
+                .map(|r| KnownFolders::resolve_for_target(&home, r))
+                .unwrap_or_default();
+            (home, targets)
         };
 
         let overwrite = if self.overwrite {
@@ -252,6 +318,7 @@ impl Restore {
                 wifi: !self.no_wifi,
                 wallpaper: !self.no_wallpaper,
             },
+            folder_targets,
         })
     }
 }
@@ -304,9 +371,15 @@ impl Send {
     ///
     /// Returns an error if `%USERPROFILE%` cannot be resolved or requested
     /// folders are missing.
-    pub fn to_on_the_fly_capture_options(&self, temp_archive: PathBuf) -> Result<CaptureOptions> {
+    pub fn to_on_the_fly_capture_options(
+        &self,
+        temp_archive: PathBuf,
+        runner: &dyn CommandRunner,
+    ) -> Result<CaptureOptions> {
         let home = user_profile()?;
-        let directories = resolve_capture_directories(&home, self.dirs.as_deref())?;
+        let known = KnownFolders::resolve_for_source(&home, runner);
+        let (directories, folder_names) =
+            resolve_capture_directories_with_known(&home, self.dirs.as_deref(), &known)?;
         Ok(CaptureOptions {
             archive_path: temp_archive,
             directories,
@@ -315,6 +388,7 @@ impl Send {
                 wifi: !self.no_wifi,
                 wallpaper: !self.no_wallpaper,
             },
+            folder_names,
         })
     }
 }
@@ -378,10 +452,17 @@ impl Receive {
     /// # Errors
     ///
     /// Returns an error if `%USERPROFILE%` is unset when `--to` is omitted.
-    pub fn to_restore_options(&self, archive_path: PathBuf) -> Result<RestoreOptions> {
-        let destination = match &self.to {
-            Some(dir) => dir.clone(),
-            None => user_profile()?,
+    pub fn to_restore_options(
+        &self,
+        archive_path: PathBuf,
+        runner: &dyn CommandRunner,
+    ) -> Result<RestoreOptions> {
+        let (destination, folder_targets) = if let Some(dir) = &self.to {
+            (dir.clone(), BTreeMap::new())
+        } else {
+            let home = user_profile()?;
+            let targets = KnownFolders::resolve_for_target(&home, runner);
+            (home, targets)
         };
         let overwrite = if self.overwrite {
             OverwritePolicy::Overwrite
@@ -397,6 +478,7 @@ impl Receive {
                 wifi: !self.no_wifi,
                 wallpaper: !self.no_wallpaper,
             },
+            folder_targets,
         })
     }
 }
@@ -434,22 +516,52 @@ pub fn resolve_capture_directories(
     home: &Path,
     explicit_dirs: Option<&[String]>,
 ) -> Result<Vec<PathBuf>> {
+    let (dirs, _) =
+        resolve_capture_directories_with_known(home, explicit_dirs, &KnownFolders::fallback(home))?;
+    Ok(dirs)
+}
+
+fn resolve_capture_directories_with_known(
+    home: &Path,
+    explicit_dirs: Option<&[String]>,
+    known: &KnownFolders,
+) -> Result<(Vec<PathBuf>, BTreeMap<PathBuf, String>)> {
+    let mut folder_names = BTreeMap::new();
+
     if let Some(names) = explicit_dirs {
         let mut directories = Vec::with_capacity(names.len());
         for name in names {
-            directories.push(resolve_directory(home, name)?);
+            let trimmed = name.trim();
+            // Allow `--dirs Documents` to resolve through KnownFolders if relocated!
+            if let Some((canonical, known_path)) = known
+                .ordered_paths()
+                .into_iter()
+                .find(|(c, _)| c.eq_ignore_ascii_case(trimmed))
+                && known_path.is_dir()
+            {
+                folder_names.insert(known_path.clone(), canonical);
+                directories.push(known_path);
+                continue;
+            }
+            let resolved = resolve_directory(home, trimmed)?;
+            if let Some(canonical) = known.canonical_name_for(&resolved) {
+                folder_names.insert(resolved.clone(), canonical.to_string());
+            }
+            directories.push(resolved);
         }
         if directories.is_empty() {
             bail!("--dirs needs at least one folder");
         }
-        return Ok(directories);
+        return Ok((directories, folder_names));
     }
 
-    let directories: Vec<PathBuf> = DEFAULT_USER_DIRS
-        .iter()
-        .map(|name| home.join(name))
-        .filter(|path| path.is_dir())
-        .collect();
+    let mut directories = Vec::new();
+    for (canonical, path) in known.ordered_paths() {
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            folder_names.insert(path.clone(), canonical);
+            directories.push(path);
+        }
+    }
 
     if directories.is_empty() {
         bail!(
@@ -459,7 +571,7 @@ pub fn resolve_capture_directories(
         );
     }
 
-    Ok(directories)
+    Ok((directories, folder_names))
 }
 
 /// Resolves one explicit `--dirs` entry, erroring with the full path that was tried.

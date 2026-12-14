@@ -34,6 +34,7 @@ pub mod elevation;
 pub mod error;
 pub mod estimate;
 pub mod hasher;
+pub mod known_folders;
 pub mod manifest;
 pub mod modules;
 pub mod network;
@@ -50,9 +51,11 @@ pub mod winget;
 pub use capture::{CaptureOptions, CaptureReport, Selection, StepStatus};
 pub use error::{Error, ErrorInfo, Result};
 pub use estimate::{
-    FolderEstimate, SourceEstimate, estimate_folder, estimate_source,
-    estimate_source_with_progress, standard_profile_paths,
+    FolderEstimate, SourceEstimate, estimate_folder, estimate_named_source_with_progress,
+    estimate_source, estimate_source_with_progress, standard_named_profile_paths,
+    standard_profile_paths,
 };
+pub use known_folders::{KnownFolders, RESCUE_DIR_NAME};
 pub use manifest::{FileEntry, Manifest, SCHEMA_VERSION, VerificationIssue};
 pub use modules::{ModuleDescriptor, ModuleId};
 pub use packager::{
@@ -61,5 +64,5 @@ pub use packager::{
 };
 pub use process::{CommandOutput, CommandRunner, SystemRunner};
 pub use progress::{CancelToken, NoopProgress, ProgressEvent, ProgressPhase, ProgressSink};
-pub use restore::{OverwritePolicy, RestoreOptions, RestorePlan, RestoreReport};
+pub use restore::{FolderRedirect, OverwritePolicy, RestoreOptions, RestorePlan, RestoreReport};
 pub use scanner::DEFAULT_USER_DIRS;

@@ -133,25 +133,49 @@ pub fn scan_all_with_progress(
     sink: &dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<Scan> {
-    let mut pending = Vec::new();
-    let mut skipped = Vec::new();
-
+    let mut named = Vec::with_capacity(directories.len());
     for directory in directories {
-        cancel.check()?;
         let name = directory
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .ok_or_else(|| Error::UnsafeArchivePath {
                 detail: format!("cannot derive a folder name for `{}`", directory.display()),
             })?;
+        named.push((name, directory.clone()));
+    }
+    scan_named_with_progress(&named, sink, cancel)
+}
 
-        collect_pending(
-            directory,
-            &format!("{FILES_PREFIX}/{name}"),
-            &mut pending,
-            &mut skipped,
-            cancel,
-        )?;
+/// Scans several `(canonical_archive_name, source_path)` pairs into one [`Scan`].
+///
+/// Allows relocated Windows Known Folders (such as `C:\Users\ASUS\OneDrive\Dokumen`
+/// or `E:\Videos`) to be stored under their canonical archive prefixes
+/// (`files/Documents/...`, `files/Videos/...`) so cross-machine restores map
+/// cleanly onto the target PC's folder layout.
+///
+/// # Errors
+///
+/// Returns [`Error::Cancelled`] if `cancel` is triggered,
+/// [`Error::UnsafeArchivePath`] if any `archive_name` is empty or unsafe, or
+/// [`Error::NotADirectory`] if any `source_path` is not a directory.
+pub fn scan_named_with_progress(
+    directories: &[(String, PathBuf)],
+    sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<Scan> {
+    let mut pending = Vec::new();
+    let mut skipped = Vec::new();
+
+    for (name, directory) in directories {
+        cancel.check()?;
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(Error::UnsafeArchivePath {
+                detail: format!("empty archive folder name for `{}`", directory.display()),
+            });
+        }
+        let prefix = manifest::normalize_archive_path(&Path::new(FILES_PREFIX).join(trimmed))?;
+        collect_pending(directory, &prefix, &mut pending, &mut skipped, cancel)?;
     }
 
     hash_pending(pending, skipped, sink, cancel)

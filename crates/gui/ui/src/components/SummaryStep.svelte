@@ -250,6 +250,25 @@
           {/each}
         </dl>
       </TechPanel>
+
+      {#if plan.redirected_folders.length > 0}
+        <details
+          open
+          class="lmg-panel rounded-md border-l-3 border-l-amber-500 p-4 text-xs text-[var(--lmg-ink)]"
+        >
+          <summary class="cursor-pointer font-semibold">
+            {copy.summary.redirectedFoldersTitle(plan.redirected_folders.length)}
+          </summary>
+          <ul class="font-telemetry mt-2 space-y-1.5 text-[var(--lmg-ink-muted)]">
+            {#each plan.redirected_folders as redir (redir.folder)}
+              <li>
+                <strong class="text-[var(--lmg-ink)]">{redir.folder}</strong>: {redir.original_target} →
+                <strong class="text-[var(--lmg-ink)]">{redir.fallback_target}</strong> ({redir.reason})
+              </li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
     {/if}
   {/if}
 
@@ -298,6 +317,40 @@
         <ul class="font-telemetry mt-2 space-y-1 text-[var(--lmg-ink-muted)]">
           {#each report.wifi_failures as failure (failure)}
             <li>{failure}</li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
+
+    {#if report.redirected_folders.length > 0}
+      <details
+        open
+        class="lmg-panel rounded-md border-l-3 border-l-amber-500 p-4 text-xs text-[var(--lmg-ink)]"
+      >
+        <summary class="cursor-pointer font-semibold">
+          {copy.summary.redirectedFoldersTitle(report.redirected_folders.length)}
+        </summary>
+        <ul class="font-telemetry mt-2 space-y-1.5 text-[var(--lmg-ink-muted)]">
+          {#each report.redirected_folders as redir (redir.folder)}
+            <li>
+              <strong class="text-[var(--lmg-ink)]">{redir.folder}</strong>: {redir.original_target} →
+              <strong class="text-[var(--lmg-ink)]">{redir.fallback_target}</strong> ({redir.reason})
+            </li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
+
+    {#if report.file_failures.length > 0}
+      <details
+        class="lmg-panel rounded-md border-l-3 border-l-amber-500 p-4 text-xs text-[var(--lmg-ink)]"
+      >
+        <summary class="cursor-pointer font-semibold">
+          {copy.summary.fileFailuresTitle(report.file_failures.length)}
+        </summary>
+        <ul class="font-telemetry mt-2 max-h-48 space-y-1 overflow-y-auto text-[var(--lmg-ink-muted)]">
+          {#each report.file_failures as item (item.source)}
+            <li>{item.source} — {item.reason}</li>
           {/each}
         </ul>
       </details>

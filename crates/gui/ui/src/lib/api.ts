@@ -229,6 +229,7 @@ export async function startRestore(
       wifi_profiles: ["Rumah_5GHz", "Kantor_Utama"],
       wallpaper: "C:\\Users\\DemoUser\\Pictures\\Lemmigrate\\wallpaper.jpg",
       issues: [],
+      redirected_folders: [],
     };
 
     if (request.dry_run) {
@@ -245,6 +246,8 @@ export async function startRestore(
         wifi: request.selection.wifi ? { status: "done", detail: "3 of 3 profiles" } : { status: "disabled" },
         wallpaper: request.selection.wallpaper ? { status: "done", detail: "C:\\Users\\DemoUser\\Pictures\\Lemmigrate\\wallpaper.jpg" } : { status: "disabled" },
         wifi_failures: [],
+        redirected_folders: [],
+        file_failures: [],
       },
     };
   }
