@@ -1,10 +1,13 @@
 //! Captures and restores the desktop wallpaper (SPEC.md §4).
 //!
 //! Windows keeps the current wallpaper path in
-//! `HKCU\Control Panel\Desktop\WallPaper`. Rather than link against `user32`,
-//! this module drives `reg` and `rundll32` through
-//! [`crate::process::CommandRunner`] like every other external tool here — no
-//! extra dependency, and the same testability.
+//! `HKCU\Control Panel\Desktop\WallPaper` (alongside `WallpaperStyle` and
+//! `TileWallpaper` layout values). Rather than link `unsafe` FFI directly in
+//! Rust, this module drives `reg` and `powershell.exe` (`SystemParametersInfoW`
+//! `SPI_SETDESKWALLPAPER` with `SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE`)
+//! through [`crate::process::CommandRunner`] like every other external tool
+//! here — keeping `unsafe_code = "forbid"` intact while applying the restored
+//! wallpaper **live on screen** without a sign-out or reboot.
 //!
 //! One wrinkle: the registry usually points at
 //! `%APPDATA%\...\Themes\TranscodedWallpaper`, which has **no file extension**.
@@ -14,6 +17,8 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result, ResultExt as _};
 use crate::manifest;
@@ -25,14 +30,28 @@ const REGISTRY_KEY: &str = r"HKCU\Control Panel\Desktop";
 /// Registry value name. Not localised, so matching on it is locale-safe.
 const REGISTRY_VALUE: &str = "WallPaper";
 
+/// Additional layout registry values (Fill / Fit / Stretch / Center / Span).
+const STYLE_VALUE: &str = "WallpaperStyle";
+const TILE_VALUE: &str = "TileWallpaper";
+
 /// Directory inside the archive holding settings (SPEC.md §4).
 const SETTINGS_DIR: &str = "settings";
 
 /// Stem of the archive entry; the extension is decided at capture time.
 const ARCHIVE_STEM: &str = "wallpaper";
 
+/// Optional companion metadata file storing `WallpaperStyle` and `TileWallpaper`.
+const STYLE_FILE_NAME: &str = "wallpaper_style.json";
+
 /// Extensions we are willing to produce, in magic-byte order.
 const KNOWN_EXTENSIONS: [&str; 3] = ["jpg", "png", "bmp"];
+
+/// Saved desktop fit/tile settings accompanying `settings/wallpaper.<ext>`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WallpaperLayout {
+    wallpaper_style: Option<String>,
+    tile_wallpaper: Option<String>,
+}
 
 /// Reads the current wallpaper path out of the registry.
 ///
@@ -99,6 +118,19 @@ fn run_export(runner: &dyn CommandRunner, staging: &Path) -> Result<Option<Strin
     fs::copy(&source, &destination)
         .with_context(|| format!("failed to copy `{}` into the archive", source.display()))?;
 
+    // Best-effort capture of Fill/Fit/Center/Span layout (`WallpaperStyle` &
+    // `TileWallpaper`) so the restored image appears with identical framing.
+    let layout = WallpaperLayout {
+        wallpaper_style: query_optional_reg_sz(runner, STYLE_VALUE),
+        tile_wallpaper: query_optional_reg_sz(runner, TILE_VALUE),
+    };
+    if (layout.wallpaper_style.is_some() || layout.tile_wallpaper.is_some())
+        && let Some(parent) = destination.parent()
+        && let Ok(bytes) = serde_json::to_vec_pretty(&layout)
+    {
+        let _ = fs::write(parent.join(STYLE_FILE_NAME), bytes);
+    }
+
     Ok(Some(archive_path))
 }
 
@@ -151,9 +183,62 @@ fn run_import(runner: &dyn CommandRunner, source: &Path, destination: &Path) -> 
         )
     })?;
 
+    // Restore saved Fill/Fit/Tile layout before triggering the live desktop repaint.
+    if let Some(source_dir) = source.parent()
+        && let Ok(raw) = fs::read(source_dir.join(STYLE_FILE_NAME))
+        && let Ok(layout) = serde_json::from_slice::<WallpaperLayout>(&raw)
+    {
+        if let Some(style) = layout.wallpaper_style.as_deref() {
+            let _ = write_reg_sz(runner, STYLE_VALUE, OsString::from(style));
+        }
+        if let Some(tile) = layout.tile_wallpaper.as_deref() {
+            let _ = write_reg_sz(runner, TILE_VALUE, OsString::from(tile));
+        }
+    }
+
     let mut value = OsString::from("");
     value.push(destination);
+    write_reg_sz(runner, REGISTRY_VALUE, value)?;
 
+    // Invoke Win32 `SystemParametersInfoW(SPI_SETDESKWALLPAPER = 0x0014, 0, path,
+    // SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE = 0x03)` so Windows 10/11
+    // immediately regenerates `TranscodedWallpaper` and repaints the live desktop
+    // without requiring a sign-out (unlike `rundll32 UpdatePerUserSystemParameters`,
+    // which modern Explorer ignores). Best-effort: the registry is already updated.
+    let _ = runner.run(
+        "powershell.exe",
+        &[
+            OsString::from("-NoProfile"),
+            OsString::from("-NonInteractive"),
+            OsString::from("-ExecutionPolicy"),
+            OsString::from("Bypass"),
+            OsString::from("-Command"),
+            OsString::from(build_live_wallpaper_script(destination)),
+        ],
+    );
+
+    Ok(())
+}
+
+fn query_optional_reg_sz(runner: &dyn CommandRunner, value_name: &str) -> Option<String> {
+    let out = runner
+        .run(
+            "reg",
+            &[
+                OsString::from("query"),
+                OsString::from(REGISTRY_KEY),
+                OsString::from("/v"),
+                OsString::from(value_name),
+            ],
+        )
+        .ok()?;
+    if !out.success() {
+        return None;
+    }
+    parse_named_reg_sz(&out.stdout, value_name)
+}
+
+fn write_reg_sz(runner: &dyn CommandRunner, value_name: &str, data: OsString) -> Result<()> {
     runner
         .run(
             "reg",
@@ -161,25 +246,30 @@ fn run_import(runner: &dyn CommandRunner, source: &Path, destination: &Path) -> 
                 OsString::from("add"),
                 OsString::from(REGISTRY_KEY),
                 OsString::from("/v"),
-                OsString::from(REGISTRY_VALUE),
+                OsString::from(value_name),
                 OsString::from("/t"),
                 OsString::from("REG_SZ"),
                 OsString::from("/d"),
-                value,
+                data,
                 OsString::from("/f"),
             ],
         )?
         .ensure_success()?;
-
-    // Ask Windows to re-read the per-user parameters so the change shows up
-    // without a sign-out. Best effort: the registry value is already correct,
-    // so a failure here only delays the visible change.
-    let _ = runner.run(
-        "rundll32.exe",
-        &[OsString::from("user32.dll,UpdatePerUserSystemParameters")],
-    );
-
     Ok(())
+}
+
+/// Builds the PowerShell P/Invoke snippet calling `user32.dll!SystemParametersInfoW`
+/// with `SPI_SETDESKWALLPAPER (0x0014)` and `SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE (0x03)`.
+fn build_live_wallpaper_script(destination: &Path) -> String {
+    let escaped = destination.to_string_lossy().replace('\'', "''");
+    format!(
+        "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; \
+         public static class LmgDesk {{ \
+         [DllImport(\"user32.dll\", CharSet = CharSet.Unicode, SetLastError = true)] \
+         public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, string pvParam, uint fWinIni); \
+         }}'; \
+         if (-not [LmgDesk]::SystemParametersInfo(0x0014, 0, '{escaped}', 0x03)) {{ exit 1 }}"
+    )
 }
 
 /// Reads the `WallPaper` value out of `reg query` output.
@@ -188,18 +278,22 @@ fn run_import(runner: &dyn CommandRunner, source: &Path, destination: &Path) -> 
 /// `REG_SZ` type marker are matched, neither of which `reg` localises.
 #[must_use]
 pub fn parse_registry_value(stdout: &str) -> Option<PathBuf> {
+    parse_named_reg_sz(stdout, REGISTRY_VALUE).map(PathBuf::from)
+}
+
+fn parse_named_reg_sz(stdout: &str, expected_name: &str) -> Option<String> {
     for line in stdout.lines() {
         // Skip the blank lines and the key header `reg` prints around the value.
         let Some((name, value)) = line.split_once("REG_SZ") else {
             continue;
         };
 
-        if !name.trim().eq_ignore_ascii_case(REGISTRY_VALUE) {
+        if !name.trim().eq_ignore_ascii_case(expected_name) {
             continue;
         }
 
         let value = value.trim();
-        return (!value.is_empty()).then(|| PathBuf::from(value));
+        return (!value.is_empty()).then(|| value.to_string());
     }
 
     None
@@ -431,16 +525,53 @@ mod tests {
         // The file must land before the registry points at it, or Windows
         // would briefly reference a path that does not exist.
         assert_eq!(fs::read(&destination).unwrap(), JPEG);
+        let calls = runner.command_lines();
+        assert_eq!(calls.len(), 2);
         assert_eq!(
-            runner.command_lines(),
-            vec![
-                format!(
-                    "reg add HKCU\\Control Panel\\Desktop /v WallPaper /t REG_SZ /d {} /f",
-                    destination.display()
-                ),
-                "rundll32.exe user32.dll,UpdatePerUserSystemParameters".to_string(),
-            ]
+            calls[0],
+            format!(
+                "reg add HKCU\\Control Panel\\Desktop /v WallPaper /t REG_SZ /d {} /f",
+                destination.display()
+            )
         );
+        assert!(calls[1].starts_with("powershell.exe -NoProfile -NonInteractive"));
+        assert!(calls[1].contains("SystemParametersInfo(0x0014, 0,"));
+        assert!(calls[1].contains(&destination.display().to_string()));
+    }
+
+    #[test]
+    fn export_and_import_preserve_wallpaper_style_and_tile_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("wide.jpg");
+        fs::write(&source, JPEG).unwrap();
+
+        let staging = tempfile::tempdir().unwrap();
+        let export_runner = FakeRunner::new()
+            .ok(&format!(
+                "    WallPaper    REG_SZ    {}\r\n",
+                source.display()
+            ))
+            .ok("    WallpaperStyle    REG_SZ    6\r\n")
+            .ok("    TileWallpaper    REG_SZ    0\r\n");
+
+        let archive_rel = export(&export_runner, staging.path()).unwrap().unwrap();
+        assert!(
+            staging
+                .path()
+                .join("settings/wallpaper_style.json")
+                .is_file()
+        );
+
+        let dest = dir.path().join("Pictures/Lemmigrate/wallpaper.jpg");
+        let import_runner = FakeRunner::new().ok("").ok("").ok("").ok("");
+        import(&import_runner, &staging.path().join(archive_rel), &dest).unwrap();
+
+        let lines = import_runner.command_lines();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].contains("/v WallpaperStyle /t REG_SZ /d 6"));
+        assert!(lines[1].contains("/v TileWallpaper /t REG_SZ /d 0"));
+        assert!(lines[2].contains("/v WallPaper /t REG_SZ"));
+        assert!(lines[3].contains("SystemParametersInfo(0x0014"));
     }
 
     #[test]

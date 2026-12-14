@@ -24,7 +24,7 @@ Written in Rust. No runtime, no installer, one executable.
 |---|---|---|
 | **Installed apps** | `winget export` | `winget import` |
 | **Wi-Fi profiles** | `netsh wlan export profile key=clear` | `netsh wlan add profile` (`user=all`, falling back to `user=current`) |
-| **Desktop wallpaper** | `HKCU\Control Panel\Desktop` | registry + `rundll32` refresh |
+| **Desktop wallpaper** | `HKCU\Control Panel\Desktop` (`WallPaper`, `WallpaperStyle`, `TileWallpaper`) | registry + Win32 `SystemParametersInfoW` (`SPI_SETDESKWALLPAPER`) live apply |
 | **User folders** | streamed straight from disk (default: `Documents`, `Desktop`, `Pictures`, `Music`, `Videos`, `Downloads`) | copied to the destination |
 
 Everything lands in one `.lmg` file with a leading `manifest.json` recording a
