@@ -9,3 +9,4 @@
 # GUI frontend dependencies & generated bundle
 node_modules/
 /crates/gui/ui/dist/
+/packaging/winget/dist/

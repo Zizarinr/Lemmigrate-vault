@@ -1,11 +1,17 @@
+<p align="center">
+  <img src="logos/lemmigrate.png" alt="Lemmigrate — Windows Migration Assistant" width="320" />
+</p>
+
 # Lemmigrate
 
-A **Migration Assistant for Windows**: capture your installed apps, Wi-Fi
-profiles, desktop wallpaper, and standard user folders into a single `.lmg`
-archive, inspect it instantaneously, and restore it onto a new laptop — with a
-verified dry run and optional single-prompt UAC elevation.
+An open-source, accessible **Migration Assistant for Windows**: capture your
+installed apps, saved Wi-Fi profiles, desktop wallpaper, and standard user
+folders into a single `.lmg` archive — or stream directly between two Windows
+PCs over local Wi-Fi/Ethernet without a USB drive — with SHA-256 verification
+and optional single-prompt UAC elevation.
 
-Written in Rust. No runtime, no installer, one executable.
+Written in Rust with a lightweight **Tauri v2 + Svelte 5** Swiss Operational
+desktop wizard (bilingual `ID` / `EN`, WCAG 2.1 AA, Light & Dark modes).
 
 > **Status: v0.3 development (CLI + Desktop GUI + Direct LAN/Wi-Fi Transfer).**
 > Both the CLI (`lemmigrate`) and the accessible Tauri v2 + Svelte 5 Migration
@@ -86,9 +92,11 @@ npm run tauri:build
 Pushing any `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) on `windows-latest`, which runs the full workspace test suite, builds the Tauri `.msi` and NSIS `-setup.exe` installers plus the portable `lemmigrate.exe` CLI archive, generates `SHA256SUMS.txt`, and publishes a GitHub Release (automatically marked **Pre-release** for `v0.x.y` and `-alpha`/`-beta`/`-rc` tags):
 
 ```powershell
-git tag v0.2.0-beta.1
-git push origin v0.2.0-beta.1
+git tag v0.3.0-beta.1
+git push origin v0.3.0-beta.1
 ```
+
+To generate validated **`microsoft/winget-pkgs`** manifests (`winget install Zizarinr.Lemmigrate`) from a published release's `SHA256SUMS.txt`, see [`packaging/winget/README.md`](packaging/winget/README.md) and [`packaging/SIGNING.md`](packaging/SIGNING.md).
 
 ## Test & Quality Gates
 
@@ -295,28 +303,34 @@ backup.lmg
 ## Project layout
 
 ```
-crates/core/   engine: typed Error, manifest, hashing, winget, wifi, wallpaper,
-               elevation, estimate, progress, packaging, capture and restore
-crates/cli/    the `lemmigrate` CLI library + binary: argument parsing and reports
-crates/gui/    the `lemmigrate-gui` desktop wizard (Tauri v2 + Svelte 5 + Tailwind v4)
-sandbox/       automated Windows Sandbox (.wsb) & VM clean-restore test harness
+crates/core/       engine: typed Error, manifest, hashing, winget, wifi, wallpaper,
+                   elevation, estimate, progress, modules, network (mDNS + SPAKE2),
+                   packaging, capture and restore
+crates/cli/        the `lemmigrate` CLI library + binary: argument parsing and reports
+crates/gui/        the `lemmigrate-gui` desktop wizard (Tauri v2 + Svelte 5 + Tailwind v4)
+packaging/winget/  microsoft/winget-pkgs v1.6.0 manifests & SHA-256 generator script
+sandbox/           automated Windows Sandbox (.wsb) & VM clean-restore test harness
 ```
 
 All migration logic lives in `crates/core`, which exposes a structured `Error`
 enum (no `anyhow` in the library crate) and routes every external command
 through `CommandRunner`. Strict workspace lints (`missing_docs`,
 `unsafe_code = "forbid"`, `clippy::pedantic`, `clippy::perf`, and denying
-`unwrap`/`expect` in production code) guard the crate boundary for Phase 2's GUI.
+`unwrap`/`expect` in production code) guard the crate boundary across CLI and GUI.
 
 ## Roadmap
 
 - **v0.1** — Core engine, CLI (`estimate`, `capture`, `inspect`, `restore`), Sandbox harness *(done)*
 - **v0.2** — Accessible desktop GUI wizard (Tauri v2 + Svelte 5 + Tailwind CSS, Swiss Operational UI, ID/EN) *(done)*
-- **v0.3** — Direct laptop-to-laptop transfer over LAN (mDNS + 6-digit SPAKE2 PIN + ChaCha20-Poly1305 + auto-resume) *(current)*
-- **v1.0** — Code-signed installer (SignPath), `winget-pkgs` distribution, open-source community docs
+- **v0.3** — Direct laptop-to-laptop transfer over LAN (mDNS + 6-digit SPAKE2 PIN + ChaCha20-Poly1305 + auto-resume) *(done)*
+- **v1.0** — Open-source release engineering: CI/CD, `winget-pkgs` distribution kit, SignPath signing config & community governance *(ready — pending multi-PC field sign-off & SignPath enrollment)*
 
-See [ROADMAP.md](ROADMAP.md), [SPEC.md](SPEC.md), and [TASK.md](TASK.md).
+See [ROADMAP.md](ROADMAP.md), [SPEC.md](SPEC.md), [TASK.md](TASK.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
+
+## Contributing & Security
+
+Contributions — especially new plug-and-play migration modules (`MOD.XX`) — are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) for the step-by-step modular architecture guide, and see [SECURITY.md](SECURITY.md) for responsible vulnerability disclosure.
 
 ## License
 
-MIT OR Apache-2.0
+Dual-licensed under [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your option.

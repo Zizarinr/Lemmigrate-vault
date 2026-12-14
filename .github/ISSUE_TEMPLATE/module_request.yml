@@ -1,0 +1,37 @@
+name: New Migration Module Request
+description: Propose a new Windows setting or app config module (MOD.XX) for Lemmigrate's modular catalog.
+title: "[Module]: "
+labels: ["enhancement", "module"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Lemmigrate uses a plug-and-play module catalog (`crates/core/src/modules.rs` & `crates/gui/ui/src/lib/modules.ts`). Use this form to propose a new system/developer setting to migrate!
+
+  - type: input
+    id: module_name
+    attributes:
+      label: Proposed Module Name
+      placeholder: "e.g. VS Code Extensions & Settings, Windows Terminal Config, PowerShell Profile"
+    validations:
+      required: true
+
+  - type: textarea
+    id: storage_location
+    attributes:
+      label: Where Windows Stores This Data & How to Export/Restore It
+      description: "List file paths (e.g. `%APPDATA%\\...`), registry keys, or CLI commands (e.g. `code --list-extensions`)."
+      placeholder: |
+        - Export: `code --list-extensions` or `%APPDATA%\Code\User\settings.json`
+        - Restore: `code --install-extension <id>`
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: security_flags
+    attributes:
+      label: Privilege & Sensitivity Characteristics
+      options:
+        - label: Requires Administrator (UAC) privileges on Restore
+        - label: May contain plaintext secrets, tokens, or credentials (needs red warning banner like Wi-Fi)
+        - label: Should degrade/skip cleanly when the target app or hardware is not installed

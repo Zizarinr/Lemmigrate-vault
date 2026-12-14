@@ -119,3 +119,24 @@ USB-free peer-to-peer Windows migration across local Wi-Fi, mobile hotspot, or E
 | 3 | Chunked encrypted TCP `.lmg` streaming with `.part` + `.part.meta` byte-offset auto-resume & end-to-end SHA-256 verification | done | `crates/core/src/network/transfer.rs` |
 | 4 | CLI `lemmigrate send` (live capture or `--in`) & `lemmigrate receive` (auto-mDNS or `--from`, plus one-shot `--restore`) | done | `crates/cli/src/args.rs`, `lib.rs`, `report.rs`, `tests/cli_integration.rs` |
 | 5 | GUI **`OP.03` Direct Wi-Fi / LAN Transfer** mode (`LanTransferStep.svelte`, 6-digit PIN console in `ProgressStep.svelte`, one-click handoff to Restore) | done | `crates/gui/src/commands.rs`, `ui/src/components/LanTransferStep.svelte`, `lib/modules.ts` |
+| 6 | Instant live desktop wallpaper apply via Win32 `SystemParametersInfoW` (`SPI_SETDESKWALLPAPER`) + `WallpaperStyle`/`TileWallpaper` layout preservation | done | `crates/core/src/wallpaper.rs` |
+
+---
+
+## Phase 4 — Open-Source & Production Release Engineering (v1.0 Readiness) — COMPLETE
+
+All repository governance, automated packaging, `winget-pkgs` distribution manifests, and code-signing hooks are in place:
+
+| # | Area | Status | Key Modules / Files |
+|---|------|--------|---------------------|
+| 1 | Dual open-source licensing (`MIT OR Apache-2.0`) | done | `LICENSE-MIT`, `LICENSE-APACHE` |
+| 2 | Contributor & Security documentation (including modular `MOD.XX` plugin authoring guide) | done | `CONTRIBUTING.md`, `SECURITY.md` |
+| 3 | GitHub Issue Forms (Bug Report & New Migration Module Request) + PR quality template | done | `.github/ISSUE_TEMPLATE/*.yml`, `.github/PULL_REQUEST_TEMPLATE.md` |
+| 4 | Automated GitHub Actions CI & Windows Release workflow (`.msi`, NSIS `.exe`, CLI `.zip`, `SHA256SUMS.txt`) | done | `.github/workflows/ci.yml`, `.github/workflows/release.yml` |
+| 5 | `microsoft/winget-pkgs` v1.6.0 manifests (`en-US` & `id-ID`) + automated SHA-256 manifest generator | done | `packaging/winget/*.yaml`, `packaging/winget/update-manifest.ps1` |
+| 6 | Windows Authenticode / SignPath.io code-signing configuration & guide | done | `crates/gui/tauri.conf.json`, `packaging/SIGNING.md` |
+
+### Remaining External Steps for `v1.0.0` Stable Tag
+1. Field-test `.lmg` & Direct LAN migration across multiple real Windows 10/11 laptops.
+2. *(Optional)* Enroll `Zizarinr/Lemmigrate-vault` in [SignPath Foundation](https://about.signpath.io/product/open-source) for free open-source Authenticode signing (`packaging/SIGNING.md`).
+3. Push `v1.0.0` tag and submit generated `packaging/winget/` manifests to `microsoft/winget-pkgs`.

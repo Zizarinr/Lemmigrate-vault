@@ -3,10 +3,12 @@ members = ["crates/core", "crates/cli", "crates/gui"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
+authors = ["Genzme <ziazarinr@gmail.com>"]
+repository = "https://github.com/Zizarinr/Lemmigrate-vault"
 
 # Shared dependency versions for every crate in the workspace (see SPEC.md §3).
 #

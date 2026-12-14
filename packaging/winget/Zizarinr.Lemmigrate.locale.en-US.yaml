@@ -1,0 +1,29 @@
+# Created with Lemmigrate packaging/winget/update-manifest.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: Zizarinr.Lemmigrate
+PackageVersion: 0.3.0
+PackageLocale: en-US
+Publisher: Genzme (Zizarinr)
+PublisherUrl: https://github.com/Zizarinr
+PublisherSupportUrl: https://github.com/Zizarinr/Lemmigrate-vault/issues
+PackageName: Lemmigrate
+PackageUrl: https://github.com/Zizarinr/Lemmigrate-vault
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/Zizarinr/Lemmigrate-vault/blob/main/LICENSE-MIT
+ShortDescription: Accessible Windows Migration Assistant for transferring apps, Wi-Fi profiles, wallpaper, and user folders via .lmg archives or direct LAN/Wi-Fi.
+Description: |-
+  Lemmigrate is an open-source Migration Assistant for Windows written in Rust with a lightweight Tauri v2 + Svelte 5 desktop wizard.
+  Capture your installed winget app catalogue, saved Wi-Fi profiles, desktop wallpaper, and user profile folders into a SHA-256 verified .lmg archive — or transfer directly between two Windows PCs over local Wi-Fi/Ethernet using mDNS discovery, 6-digit SPAKE2 PIN encryption, and byte-offset auto-resume.
+Moniker: lemmigrate
+Tags:
+  - backup
+  - migration
+  - migration-assistant
+  - restore
+  - transfer
+  - windows-11
+  - winget
+ReleaseNotesUrl: https://github.com/Zizarinr/Lemmigrate-vault/releases/tag/v0.3.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

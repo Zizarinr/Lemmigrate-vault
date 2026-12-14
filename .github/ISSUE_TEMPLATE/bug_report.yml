@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a problem with Backup, Restore, Direct LAN Transfer, or the Desktop Wizard.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! **Never paste your `.lmg` file or Wi-Fi XML exports into a public issue** (they may contain plaintext Wi-Fi passwords).
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Mode / Component
+      options:
+        - Desktop GUI — Backup (.lmg)
+        - Desktop GUI — Restore (.lmg)
+        - Desktop GUI — Direct Wi-Fi / LAN Transfer (OP.03)
+        - CLI (lemmigrate.exe)
+        - Installer (.msi / NSIS .exe)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Lemmigrate Version
+      placeholder: "e.g. v0.3.0 or commit hash"
+    validations:
+      required: true
+
+  - type: input
+    id: windows_build
+    attributes:
+      label: Windows Version & Build (Source / Target PC)
+      description: "Run `cmd /c ver` or check Settings -> System -> About."
+      placeholder: "e.g. Source: Windows 10 (19045) -> Target: Windows 11 (26200), Standard User"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Lemmigrate on Target PC...
+        2. Select OP.02 Restore...
+        3. Click Run Dry-Run Verification...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Output / Technical Detail
+      description: "Paste the expandable Technical Detail from the GUI Summary screen or CLI terminal output (redact personal paths/SSIDs if needed)."
+      render: text

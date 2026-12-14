@@ -1,0 +1,12 @@
+# Created with Lemmigrate packaging/winget/update-manifest.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+
+PackageIdentifier: Zizarinr.Lemmigrate
+PackageVersion: 0.3.0
+PackageLocale: id-ID
+Publisher: Genzme (Zizarinr)
+PackageName: Lemmigrate
+License: MIT OR Apache-2.0
+ShortDescription: Asisten Migrasi Windows untuk memindahkan daftar aplikasi, jaringan Wi-Fi, wallpaper, dan folder pengguna lewat arsip .lmg atau Wi-Fi/LAN langsung.
+ManifestType: locale
+ManifestVersion: 1.6.0

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/Zizarinr/Lemmigrate-vault/security/advisories/new
+    about: Report a security issue privately (do not open a public bug report for security vulnerabilities).
