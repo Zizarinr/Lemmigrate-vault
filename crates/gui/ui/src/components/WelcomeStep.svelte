@@ -19,70 +19,37 @@
   });
 </script>
 
-<section aria-labelledby="welcome-heading" class="space-y-6">
-  <!-- Swiss Technical Hero Header -->
-  <div class="lmg-panel rounded-md border-l-3 border-l-[#4FA860] p-5 shadow-2xs sm:p-6">
-    <div
-      class="font-telemetry mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--lmg-border)] pb-2.5 text-[11px] font-bold tracking-widest text-[var(--lmg-ink-muted)]"
+<section aria-labelledby="welcome-heading" class="space-y-5">
+  <!-- Concise Welcome Header -->
+  <div class="space-y-1">
+    <h1
+      id="welcome-heading"
+      bind:this={headingEl}
+      tabindex="-1"
+      class="font-display text-3xl tracking-wider text-[var(--lmg-ink)] outline-none sm:text-4xl"
     >
-      <span>SYS.MIG // OPERATIONAL CONSOLE</span>
-      <span>INTEGRITY: SHA-256 +</span>
-    </div>
-
-    <div class="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-      <img
-        src="/logo.png"
-        alt=""
-        aria-hidden="true"
-        class="h-16 w-16 shrink-0 rounded-md border border-[var(--lmg-border)] object-cover shadow-xs"
-      />
-      <div class="space-y-1.5">
-        <h1
-          id="welcome-heading"
-          bind:this={headingEl}
-          tabindex="-1"
-          class="font-display text-3xl tracking-wider text-[var(--lmg-ink)] outline-none sm:text-4xl"
-        >
-          {copy.welcome.heading}
-        </h1>
-        <p class="max-w-2xl text-sm leading-relaxed text-[var(--lmg-ink-muted)]">
-          {copy.welcome.lead}
-        </p>
-      </div>
-    </div>
+      {copy.welcome.heading}
+    </h1>
+    <p class="text-sm text-[var(--lmg-ink-muted)]">
+      {copy.welcome.lead}
+    </p>
   </div>
 
-  <!-- Modular Operation Mode Selector (driven by OPERATION_MODES registry) -->
+  <!-- Equal-Weight 3-Card Mode Selection -->
   <div class="grid gap-4 md:grid-cols-3">
     {#each OPERATION_MODES as op (op.id)}
-      {@const isGreen = op.accent === "green"}
       <button
         type="button"
         onclick={() => onSelectMode(op.id)}
         aria-describedby="mode-{op.id}-desc"
-        class="lmg-panel group flex cursor-pointer flex-col justify-between rounded-md border-t-3 p-5 text-left shadow-2xs transition hover:-translate-y-0.5 hover:shadow-md {isGreen
-          ? 'border-t-[#4FA860] hover:border-[#4FA860]'
-          : 'border-t-[#0078D4] hover:border-[#0078D4]'}"
+        class="lmg-panel group flex h-full cursor-pointer flex-col justify-between rounded-md border-t-3 border-t-[#4FA860] p-5 text-left shadow-2xs transition hover:-translate-y-0.5 hover:border-[#4FA860] hover:shadow-md"
       >
         <div class="space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span
-                class="font-telemetry rounded-xs bg-[var(--lmg-ink)] px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-[var(--lmg-bg)]"
-              >
-                {op.code}
-              </span>
-              <span class="font-telemetry text-[11px] font-semibold text-[var(--lmg-ink-muted)]">
-                {op.tag}
-              </span>
-            </div>
-            <span
-              aria-hidden="true"
-              class="font-telemetry text-xs font-bold text-[var(--lmg-ink-muted)]"
-            >
-              +
-            </span>
-          </div>
+          <span
+            class="inline-block rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--lmg-ink-muted)]"
+          >
+            {op.context(copy)}
+          </span>
 
           <h2 class="font-display text-2xl tracking-wider text-[var(--lmg-ink)]">
             {op.title(copy)}
@@ -97,9 +64,7 @@
         </div>
 
         <span
-          class="font-display mt-6 inline-flex min-h-11 w-full items-center justify-between rounded-xs px-4 py-2.5 text-base tracking-wider transition-colors {isGreen
-            ? 'bg-[#4FA860] text-[#1A2D3C] group-hover:bg-[#8CD488]'
-            : 'bg-[#0078D4] text-white group-hover:bg-[#0064b5]'}"
+          class="font-display mt-6 inline-flex min-h-11 w-full items-center justify-between rounded-xs bg-[#4FA860] px-4 py-2.5 text-base tracking-wider text-[#1A2D3C] transition-colors group-hover:bg-[#8CD488]"
         >
           <span>{op.cta(copy)}</span>
           <span aria-hidden="true" class="font-telemetry text-sm font-bold">→</span>
@@ -108,20 +73,30 @@
     {/each}
   </div>
 
-  <!-- Host Telemetry Readout Strip -->
+  <!-- Device Readiness Strip -->
   {#if envInfo}
     <div
       class="lmg-panel-muted flex flex-wrap items-center justify-between gap-3 rounded-md px-4 py-3 text-xs"
     >
       <div class="flex flex-wrap items-center gap-2">
-        <StatusPill label={copy.welcome.detectedMachine} tone="green" />
+        <span class="font-semibold text-[var(--lmg-ink-muted)]">{copy.welcome.thisDevice}:</span>
         <strong class="font-semibold text-[var(--lmg-ink)]">{envInfo.source_os}</strong>
-      </div>
-      <div class="font-telemetry flex flex-wrap items-center gap-2 text-[11px] text-[var(--lmg-ink-muted)]">
-        <code class="rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface)] px-2 py-0.5 text-[var(--lmg-ink)]">
+        <code
+          class="font-telemetry rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface)] px-2 py-0.5 text-[var(--lmg-ink)]"
+        >
           {envInfo.user_profile}
         </code>
-        <span>• MODULES: {envInfo.modules.length}</span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <StatusPill
+          label={envInfo.winget_available ? copy.welcome.appsReady : copy.welcome.appsMissing}
+          tone={envInfo.winget_available ? "green" : "neutral"}
+        />
+        <StatusPill
+          label={envInfo.wifi_available ? copy.welcome.wifiReady : copy.welcome.wifiMissing}
+          tone={envInfo.wifi_available ? "green" : "neutral"}
+        />
       </div>
     </div>
   {/if}

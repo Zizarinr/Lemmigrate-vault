@@ -85,14 +85,20 @@
     }
     return { toWrite, toSkip };
   });
+
+  let hasFollowUpPrimaryAction = $derived(
+    Boolean(
+      (lanReceiveReport && onProceedToRestore) ||
+        (canApplyTestedRestore &&
+          restoreOutcome?.mode === "dry_run" &&
+          restoreOutcome.plan.issues.length === 0),
+    ),
+  );
 </script>
 
 <section aria-labelledby="summary-heading" class="space-y-5">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div class="space-y-1">
-      <div class="font-telemetry text-[11px] font-bold tracking-widest text-[var(--lmg-ink-muted)]">
-        OPS.REPORT // EXECUTION AUDIT LOG
-      </div>
       <h1
         id="summary-heading"
         bind:this={headingEl}
@@ -109,23 +115,23 @@
     </div>
 
     {#if isCancelled}
-      <StatusPill label="ABORTED" tone="amber" />
+      <StatusPill label={copy.summary.statusCancelled} tone="amber" />
     {:else if error || hasChecksumIssues}
-      <StatusPill label="FAULT" tone="red" />
+      <StatusPill label={copy.summary.statusError} tone="red" />
     {:else if restoreOutcome?.mode === "dry_run"}
-      <StatusPill label="VERIFIED // DRY-RUN" tone="blue" />
+      <StatusPill label={copy.summary.statusVerified} tone="blue" />
     {:else}
-      <StatusPill label="COMPLETE // OK" tone="green" />
+      <StatusPill label={copy.summary.statusSuccess} tone="green" />
     {/if}
   </div>
 
   <!-- Error State (Operational Red #E53935) -->
   {#if error && !isCancelled}
     <div role="alert">
-      <TechPanel code={`ERR.${error.code.toUpperCase()}`} title={error.message} accent="red">
+      <TechPanel title={error.message} accent="red">
         <details class="text-xs">
-          <summary class="font-telemetry cursor-pointer font-bold uppercase tracking-wider text-[var(--lmg-red)]">
-            {copy.summary.technicalDetail} ({error.code})
+          <summary class="cursor-pointer font-semibold text-[var(--lmg-red)]">
+            {copy.summary.technicalDetail}
           </summary>
           <pre
             class="font-telemetry mt-2 overflow-x-auto whitespace-pre-wrap rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] p-3 text-[var(--lmg-ink)]"
@@ -143,11 +149,7 @@
             (captureReport.pack.archive_bytes / captureReport.pack.uncompressed_bytes) * 100,
           )
         : 100}
-    <TechPanel code="REP.CAPTURE" title={copy.summary.backupSuccessHeading} accent="green">
-      {#snippet headerRight()}
-        <StatusPill label={`ZSTD ${ratio}%`} tone="green" />
-      {/snippet}
-
+    <TechPanel title={copy.summary.backupSuccessHeading} accent="green">
       <dl class="divide-y divide-[var(--lmg-border)] text-sm">
         <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0">
           <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.archiveLocation}</dt>
@@ -170,13 +172,8 @@
         {#each SYSTEM_MODULES as mod (mod.id)}
           {@const st = mod.captureStatus(captureReport)}
           <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
-            <dt class="flex items-center gap-2 font-medium text-[var(--lmg-ink-muted)]">
-              <span
-                class="font-telemetry rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--lmg-ink-muted)]"
-              >
-                {mod.code}
-              </span>
-              <span>{mod.summaryTitle(copy)}</span>
+            <dt class="font-medium text-[var(--lmg-ink-muted)]">
+              {mod.summaryTitle(copy)}
             </dt>
             <dd>
               <StatusPill
@@ -205,13 +202,12 @@
     {/if}
   {/if}
 
-  <!-- Restore Dry Run Report -->
+  <!-- Restore Simulation (Dry-Run) Report -->
   {#if restoreOutcome?.mode === "dry_run"}
     {@const plan = restoreOutcome.plan}
     {#if plan.issues.length > 0}
       <div role="alert">
         <TechPanel
-          code="ERR.SHA256"
           title={copy.summary.checksumIssuesTitle(plan.issues.length)}
           accent="red"
         >
@@ -223,11 +219,7 @@
         </TechPanel>
       </div>
     {:else}
-      <TechPanel code="REP.DRYRUN" title={copy.summary.dryRunSuccessHeading} accent="blue">
-        {#snippet headerRight()}
-          <StatusPill label="SHA-256 PASS" tone="green" />
-        {/snippet}
-
+      <TechPanel title={copy.summary.dryRunSuccessHeading} accent="blue">
         <p class="mb-3 rounded-xs border border-[#4FA860]/40 bg-[var(--lmg-mint-surface)] px-3 py-2 text-xs font-semibold text-[var(--lmg-ink)]">
           ✓ {copy.summary.dryRunSummaryStats(dryRunCounts.toWrite, dryRunCounts.toSkip)}
         </p>
@@ -235,13 +227,8 @@
         <dl class="divide-y divide-[var(--lmg-border)] text-sm">
           {#each SYSTEM_MODULES as mod (mod.id)}
             <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
-              <dt class="flex items-center gap-2 font-medium text-[var(--lmg-ink-muted)]">
-                <span
-                  class="font-telemetry rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--lmg-ink-muted)]"
-                >
-                  {mod.code}
-                </span>
-                <span>{mod.summaryTitle(copy)}</span>
+              <dt class="font-medium text-[var(--lmg-ink-muted)]">
+                {mod.summaryTitle(copy)}
               </dt>
               <dd class="font-telemetry text-xs font-bold text-[var(--lmg-ink)]">
                 {mod.dryRunDetail(plan)}
@@ -275,7 +262,7 @@
   <!-- Restore Applied Report -->
   {#if restoreOutcome?.mode === "applied"}
     {@const report = restoreOutcome.report}
-    <TechPanel code="REP.RESTORE" title={copy.summary.restoreSuccessHeading} accent="green">
+    <TechPanel title={copy.summary.restoreSuccessHeading} accent="green">
       <dl class="divide-y divide-[var(--lmg-border)] text-sm">
         <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0">
           <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.filesRow}</dt>
@@ -288,13 +275,8 @@
         {#each SYSTEM_MODULES as mod (mod.id)}
           {@const st = mod.restoreStatus(report)}
           <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
-            <dt class="flex items-center gap-2 font-medium text-[var(--lmg-ink-muted)]">
-              <span
-                class="font-telemetry rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--lmg-ink-muted)]"
-              >
-                {mod.code}
-              </span>
-              <span>{mod.summaryTitle(copy)}</span>
+            <dt class="font-medium text-[var(--lmg-ink-muted)]">
+              {mod.summaryTitle(copy)}
             </dt>
             <dd>
               <StatusPill
@@ -360,11 +342,7 @@
   <!-- Direct LAN Send Report -->
   {#if lanSendOutcome}
     {@const tx = lanSendOutcome.send_report}
-    <TechPanel code="REP.LAN.TX" title={copy.summary.lanSendSuccessHeading} accent="green">
-      {#snippet headerRight()}
-        <StatusPill label="SPAKE2 // VERIFIED" tone="green" />
-      {/snippet}
-
+    <TechPanel title={copy.summary.lanSendSuccessHeading} accent="green">
       <dl class="divide-y divide-[var(--lmg-border)] text-sm">
         <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0">
           <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.peerRow}</dt>
@@ -385,7 +363,7 @@
           </div>
         {/if}
         <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
-          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.sha256Row}</dt>
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.integrityRow}</dt>
           <dd class="font-telemetry break-all text-xs text-[var(--lmg-ink)]">
             {tx.archive_sha256}
           </dd>
@@ -396,11 +374,7 @@
 
   <!-- Direct LAN Receive Report -->
   {#if lanReceiveReport}
-    <TechPanel code="REP.LAN.RX" title={copy.summary.lanReceiveSuccessHeading} accent="blue">
-      {#snippet headerRight()}
-        <StatusPill label="SHA-256 PASS" tone="green" />
-      {/snippet}
-
+    <TechPanel title={copy.summary.lanReceiveSuccessHeading} accent="green">
       <dl class="divide-y divide-[var(--lmg-border)] text-sm">
         <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0">
           <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.peerRow}</dt>
@@ -429,7 +403,7 @@
           </div>
         {/if}
         <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
-          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.sha256Row}</dt>
+          <dt class="font-medium text-[var(--lmg-ink-muted)]">{copy.summary.integrityRow}</dt>
           <dd class="font-telemetry break-all text-xs text-[var(--lmg-ink)]">
             {lanReceiveReport.archive_sha256}
           </dd>
@@ -471,7 +445,9 @@
     <button
       type="button"
       onclick={onStartOver}
-      class="font-display min-h-11 cursor-pointer rounded-xs bg-[#0078D4] px-5 py-2.5 text-base tracking-wider text-white shadow-2xs transition-colors hover:bg-[#0064b5]"
+      class="font-display min-h-11 cursor-pointer rounded-xs px-5 py-2.5 text-base tracking-wider shadow-2xs transition-colors {hasFollowUpPrimaryAction
+        ? 'border border-[var(--lmg-border-strong)] bg-[var(--lmg-surface)] text-[var(--lmg-ink)] hover:bg-[var(--lmg-surface-muted)]'
+        : 'bg-[#4FA860] text-[#1A2D3C] hover:bg-[#8CD488]'}"
     >
       {copy.summary.startOver}
     </button>

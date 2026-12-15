@@ -6,6 +6,7 @@
   import RestoreSetupStep from "./components/RestoreSetupStep.svelte";
   import StepHeader from "./components/StepHeader.svelte";
   import SummaryStep from "./components/SummaryStep.svelte";
+  import TerminalDrawer from "./components/TerminalDrawer.svelte";
   import WelcomeStep from "./components/WelcomeStep.svelte";
   import {
     cancelOperation,
@@ -19,6 +20,7 @@
     startRestore,
   } from "./lib/api";
   import { DICTIONARY, type Locale } from "./lib/i18n";
+  import { applyFontScale, terminalStore } from "./lib/terminal.svelte";
   import { applyTheme, loadSavedTheme, type ThemeMode } from "./lib/theme";
   import type {
     CaptureReport,
@@ -38,37 +40,52 @@
     WizardStep,
   } from "./lib/types";
 
-  let locale: Locale = $state("id");
-  let copy = $derived(DICTIONARY[locale]);
-  let themeMode: ThemeMode = $state(loadSavedTheme());
+  const LOCALE_STORAGE_KEY = "lemmigrate.locale";
 
-  let step: WizardStep = $state("welcome");
-  let mode: WizardMode = $state("backup");
-  let envInfo: EnvironmentInfo | null = $state(null);
+  function loadInitialLocale(): Locale {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+        if (saved === "id" || saved === "en") return saved;
+      } catch {
+        // Fall through to browser language detection.
+      }
+    }
+    if (typeof navigator !== "undefined" && !navigator.language.toLowerCase().startsWith("id")) {
+      return "en";
+    }
+    return "id";
+  }
+
+  let locale = $state<Locale>(loadInitialLocale());
+  let copy = $derived(DICTIONARY[locale]);
+  let themeMode = $state<ThemeMode>(loadSavedTheme());
+
+  let step = $state<WizardStep>("welcome");
+  let mode = $state<WizardMode>("backup");
+  let envInfo = $state<EnvironmentInfo | null>(null);
   const isBrowserDemo = !isTauriRuntime();
 
-  let latestProgress: ProgressEvent | null = $state(null);
-  let lanRole: LanRole = $state("send");
-  let senderReady: SenderReady | null = $state(null);
+  let latestProgress = $state<ProgressEvent | null>(null);
+  let lanRole = $state<LanRole>("send");
+  let senderReady = $state<SenderReady | null>(null);
   let cancelling = $state(false);
   let activeDryRun = $state(false);
 
-  let captureReport: CaptureReport | null = $state(null);
-  let restoreOutcome: RestoreOutcome | null = $state(null);
-  let lanSendOutcome: LanSendOutcome | null = $state(null);
-  let lanReceiveReport: ReceiveReport | null = $state(null);
-  let lastRestoreRequest: RestoreRequest | null = $state(null);
+  let captureReport = $state<CaptureReport | null>(null);
+  let restoreOutcome = $state<RestoreOutcome | null>(null);
+  let lanSendOutcome = $state<LanSendOutcome | null>(null);
+  let lanReceiveReport = $state<ReceiveReport | null>(null);
+  let lastRestoreRequest = $state<RestoreRequest | null>(null);
   let preloadedRestorePath = $state("");
-  let operationError: ErrorInfo | null = $state(null);
+  let operationError = $state<ErrorInfo | null>(null);
 
   $effect(() => {
     applyTheme(themeMode);
   });
 
   onMount(() => {
-    if (typeof navigator !== "undefined" && !navigator.language.toLowerCase().startsWith("id")) {
-      locale = "en";
-    }
+    applyFontScale(terminalStore.fontScale);
     if (typeof document !== "undefined") {
       document.documentElement.lang = locale;
     }
@@ -98,6 +115,13 @@
     locale = next;
     if (typeof document !== "undefined") {
       document.documentElement.lang = next;
+    }
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage restrictions.
+      }
     }
   }
 
@@ -136,6 +160,7 @@
       });
     } catch (err) {
       operationError = normalizeError(err);
+      terminalStore.log("err", `[error] ${operationError.message}`);
     } finally {
       step = "summary";
     }
@@ -155,6 +180,7 @@
       });
     } catch (err) {
       operationError = normalizeError(err);
+      terminalStore.log("err", `[error] ${operationError.message}`);
     } finally {
       step = "summary";
     }
@@ -178,6 +204,7 @@
       });
     } catch (err) {
       operationError = normalizeError(err);
+      terminalStore.log("err", `[error] ${operationError.message}`);
     } finally {
       step = "summary";
     }
@@ -197,6 +224,7 @@
       });
     } catch (err) {
       operationError = normalizeError(err);
+      terminalStore.log("err", `[error] ${operationError.message}`);
     } finally {
       step = "summary";
     }
@@ -247,11 +275,15 @@
     {step}
     {locale}
     {themeMode}
+    fontScale={terminalStore.fontScale}
+    terminalVisible={terminalStore.visible}
     {copy}
     {envInfo}
     {isBrowserDemo}
     onToggleLocale={setLocale}
     onSetTheme={setTheme}
+    onSetFontScale={(scale) => terminalStore.setFontScale(scale)}
+    onSetTerminalVisible={(vis) => terminalStore.setVisible(vis)}
     onRelaunchAdmin={handleRelaunchAdmin}
   />
 
@@ -309,14 +341,34 @@
     {/if}
   </main>
 
+  {#if terminalStore.visible}
+    <TerminalDrawer
+      {copy}
+      entries={terminalStore.entries}
+      onClear={() => terminalStore.clear()}
+      onHide={() => terminalStore.setVisible(false)}
+    />
+  {/if}
+
   <footer
     class="border-t border-[var(--lmg-border)] bg-[var(--lmg-surface)]/85 px-6 py-2.5 backdrop-blur-xs"
   >
     <div
-      class="font-telemetry mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 text-[11px] tracking-wider text-[var(--lmg-ink-muted)]"
+      class="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 text-xs text-[var(--lmg-ink-muted)]"
     >
-      <span>SYS.MIG // LEMMIGRATE v0.3 • TECHNICAL OPERATIONAL CONTROL</span>
-      <span>SHA-256 • SPAKE2 LAN PAKE • ZSTD (.LMG) • +</span>
+      <span>Lemmigrate v0.3 — {copy.footerTagline}</span>
+      <button
+        type="button"
+        aria-pressed={terminalStore.visible}
+        onclick={() => terminalStore.toggleVisible()}
+        class="font-telemetry inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--lmg-ink)] transition-colors hover:bg-[var(--lmg-surface-muted)]"
+      >
+        <span aria-hidden="true">&gt;_</span>
+        <span>
+          {terminalStore.visible ? copy.a11y.terminalHide : copy.a11y.terminalShow}
+          {copy.a11y.terminalLabel}
+        </span>
+      </button>
     </div>
   </footer>
 </div>

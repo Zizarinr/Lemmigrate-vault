@@ -197,9 +197,6 @@
 
 <form onsubmit={submit} aria-labelledby="lan-heading" class="space-y-5">
   <div class="space-y-1">
-    <div class="font-telemetry text-[11px] font-bold tracking-widest text-[#4FA860]">
-      OP.03 // DIRECT PEER-TO-PEER LAN TRANSFER (SPAKE2 + CHACHA20-POLY1305)
-    </div>
     <h1
       id="lan-heading"
       bind:this={headingEl}
@@ -213,8 +210,8 @@
     </p>
   </div>
 
-  <!-- SEC.00: Device Role Selector (Sender TX vs Receiver RX) -->
-  <TechPanel code="SEC.00" title={copy.lan.roleLegend} accent={role === "send" ? "green" : "blue"}>
+  <!-- Device Role Selector (Sender vs Receiver) -->
+  <TechPanel title={copy.lan.roleLegend} accent="green">
     <div role="radiogroup" aria-label={copy.lan.roleLegend} class="grid gap-3 sm:grid-cols-2">
       <button
         type="button"
@@ -226,16 +223,13 @@
           : 'border-[var(--lmg-border)] bg-[var(--lmg-surface)] hover:bg-[var(--lmg-surface-muted)]'}"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="font-telemetry text-[11px] font-bold tracking-wider text-[var(--lmg-ink-muted)]">
-            ROLE.TX // SOURCE
+          <span class="font-display text-xl tracking-wider text-[var(--lmg-ink)]">
+            {copy.lan.sendRoleTitle}
           </span>
           {#if role === "send"}
-            <StatusPill label="ACTIVE" tone="green" />
+            <StatusPill label={copy.lan.activeRoleBadge} tone="green" />
           {/if}
         </div>
-        <span class="font-display mt-1 block text-xl tracking-wider text-[var(--lmg-ink)]">
-          {copy.lan.sendRoleTitle}
-        </span>
         <span class="mt-1 block text-xs leading-relaxed text-[var(--lmg-ink-muted)]">
           {copy.lan.sendRoleDesc}
         </span>
@@ -247,20 +241,17 @@
         aria-checked={role === "receive"}
         onclick={() => switchRole("receive")}
         class="cursor-pointer rounded-xs border p-4 text-left transition-colors {role === 'receive'
-          ? 'border-[#0078D4] border-l-3 bg-[var(--lmg-blue-surface)]'
+          ? 'border-[#4FA860] border-l-3 bg-[var(--lmg-mint-surface)]'
           : 'border-[var(--lmg-border)] bg-[var(--lmg-surface)] hover:bg-[var(--lmg-surface-muted)]'}"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="font-telemetry text-[11px] font-bold tracking-wider text-[var(--lmg-ink-muted)]">
-            ROLE.RX // TARGET
+          <span class="font-display text-xl tracking-wider text-[var(--lmg-ink)]">
+            {copy.lan.receiveRoleTitle}
           </span>
           {#if role === "receive"}
-            <StatusPill label="ACTIVE" tone="blue" />
+            <StatusPill label={copy.lan.activeRoleBadge} tone="green" />
           {/if}
         </div>
-        <span class="font-display mt-1 block text-xl tracking-wider text-[var(--lmg-ink)]">
-          {copy.lan.receiveRoleTitle}
-        </span>
         <span class="mt-1 block text-xs leading-relaxed text-[var(--lmg-ink-muted)]">
           {copy.lan.receiveRoleDesc}
         </span>
@@ -280,7 +271,7 @@
 
   {#if role === "send"}
     <!-- SENDER FLOW (OLD PC) -->
-    <TechPanel code="TX.01" title={copy.lan.sourceModeLegend} accent="green">
+    <TechPanel title={copy.lan.sourceModeLegend} accent="green">
       <div class="flex flex-wrap gap-2">
         <button
           type="button"
@@ -310,7 +301,7 @@
         <div class="mt-4">
           <label
             for="lan-existing-lmg"
-            class="font-telemetry block text-xs font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]"
+            class="block text-xs font-semibold text-[var(--lmg-ink-muted)]"
           >
             {copy.lan.existingArchiveLabel}
           </label>
@@ -336,10 +327,8 @@
 
       <div class="mt-3 border-t border-[var(--lmg-border)] pt-2">
         <ModuleRow
-          code="NET.MDNS"
           title={copy.lan.mdnsToggleLabel}
           subtitle={copy.lan.mdnsToggleDesc}
-          metric={advertiseMdns ? "_LEMMIGRATE._TCP" : "DIRECT IP"}
           checked={advertiseMdns}
           onToggle={(next) => {
             advertiseMdns = next;
@@ -349,19 +338,14 @@
     </TechPanel>
 
     {#if sendSource === "live"}
-      <TechPanel code="TX.02" title={copy.backup.systemLegend} accent="green">
-        {#snippet headerRight()}
-          <StatusPill label={`${SYSTEM_MODULES.length} MOD`} tone="green" />
-        {/snippet}
-
+      <TechPanel title={copy.backup.systemLegend} accent="green">
         <div class="divide-y divide-[var(--lmg-border)]">
           {#each SYSTEM_MODULES as mod (mod.id)}
             {@const available = mod.isAvailableOnSource(estimate)}
             <ModuleRow
-              code={mod.code}
               title={mod.backupTitle(copy)}
               subtitle={mod.backupSubtitle(copy, estimate)}
-              metric={mod.backupMetric(estimate)}
+              metric={mod.backupMetric(copy, estimate)}
               warning={mod.backupWarning(copy, selection[mod.id])}
               checked={selection[mod.id]}
               disabled={!available}
@@ -373,17 +357,20 @@
         </div>
       </TechPanel>
 
-      <TechPanel code="TX.03" title={copy.backup.foldersLegend} accent="blue">
+      <TechPanel title={copy.backup.foldersLegend} accent="blue">
         {#snippet headerRight()}
-          <StatusPill label={`${activeDirectories.length} / ${folders.length} DIR`} tone="blue" />
+          <StatusPill
+            label={copy.backup.selectedCount(activeDirectories.length, folders.length)}
+            tone="blue"
+          />
         {/snippet}
 
         <div class="divide-y divide-[var(--lmg-border)]">
-          {#each folders as folder, idx (folder.path)}
+          {#each folders as folder (folder.path)}
             <ModuleRow
-              code={`DIR.${String(idx + 1).padStart(2, "0")}`}
               title={folder.name}
               subtitle={folder.path}
+              subtitleMono={true}
               metric={folder.exists ? humanBytes(folder.bytes) : copy.backup.folderMissing}
               subMetric={folder.exists ? copy.backup.filesCount(folder.files) : null}
               checked={Boolean(selectedPaths[folder.path])}
@@ -399,7 +386,7 @@
           <button
             type="button"
             onclick={handleAddCustomFolder}
-            class="font-telemetry min-h-10 cursor-pointer rounded-xs border border-dashed border-[#0078D4] px-3.5 py-2 text-xs font-bold tracking-wider text-[var(--lmg-blue)] transition-colors hover:bg-[var(--lmg-blue-surface)]"
+            class="min-h-10 cursor-pointer rounded-xs border border-dashed border-[#0078D4] px-3.5 py-2 text-xs font-semibold text-[var(--lmg-blue)] transition-colors hover:bg-[var(--lmg-blue-surface)]"
           >
             {copy.backup.addCustomFolder}
           </button>
@@ -412,15 +399,15 @@
     >
       <div aria-live="polite">
         {#if sendSource === "live"}
-          <span class="font-telemetry block text-[11px] font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]">
+          <span class="block text-xs font-semibold text-[var(--lmg-ink-muted)]">
             {copy.backup.estimatedTotal}
           </span>
           <strong class="font-display text-3xl tracking-wider text-[var(--lmg-ink)]">
             {humanBytes(totalSelectedBytes)}
           </strong>
         {:else}
-          <span class="font-telemetry block text-xs font-bold text-[var(--lmg-ink-muted)]">
-            SPAKE2 6-DIGIT PIN • CHACHA20-POLY1305 AEAD
+          <span class="block text-xs font-semibold text-[var(--lmg-ink-muted)]">
+            {copy.lan.encryptedReadyHint}
           </span>
         {/if}
       </div>
@@ -444,13 +431,13 @@
     </div>
   {:else}
     <!-- RECEIVER FLOW (NEW PC) -->
-    <TechPanel code="RX.01" title={copy.lan.discoverLegend} accent="blue">
+    <TechPanel title={copy.lan.discoverLegend} accent="blue">
       {#snippet headerRight()}
         <button
           type="button"
           onclick={handleScanPeers}
           disabled={scanningPeers}
-          class="font-telemetry min-h-8 cursor-pointer rounded-xs bg-[#0078D4] px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-white transition-colors hover:bg-[#0064b5] disabled:cursor-not-allowed disabled:opacity-50"
+          class="min-h-8 cursor-pointer rounded-xs bg-[#0078D4] px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#0064b5] disabled:cursor-not-allowed disabled:opacity-50"
         >
           {scanningPeers ? copy.lan.scanningNetwork : copy.lan.scanNetwork}
         </button>
@@ -500,12 +487,12 @@
       {/if}
     </TechPanel>
 
-    <TechPanel code="RX.02" title={copy.lan.pinLabel} accent="green">
+    <TechPanel title={copy.lan.pinLabel} accent="green">
       <div class="grid gap-4 sm:grid-cols-2">
         <div>
           <label
             for="lan-peer-addr"
-            class="font-telemetry block text-xs font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]"
+            class="block text-xs font-semibold text-[var(--lmg-ink-muted)]"
           >
             {copy.lan.peerAddressLabel}
           </label>
@@ -522,7 +509,7 @@
         <div>
           <label
             for="lan-pin-input"
-            class="font-telemetry block text-xs font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]"
+            class="block text-xs font-semibold text-[var(--lmg-ink-muted)]"
           >
             {copy.lan.pinLabel}
           </label>
@@ -537,7 +524,7 @@
             placeholder={copy.lan.pinPlaceholder}
             class="font-display mt-1.5 min-h-11 w-full rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-3.5 py-2 text-2xl tracking-[0.22em] text-[var(--lmg-ink)]"
           />
-          <p class="mt-1 text-[11px] text-[var(--lmg-ink-muted)]">
+          <p class="mt-1 text-xs text-[var(--lmg-ink-muted)]">
             {copy.lan.pinHint}
           </p>
         </div>
@@ -546,7 +533,7 @@
       <div class="mt-4 border-t border-[var(--lmg-border)] pt-3">
         <label
           for="lan-save-out"
-          class="font-telemetry block text-xs font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]"
+          class="block text-xs font-semibold text-[var(--lmg-ink-muted)]"
         >
           {copy.lan.saveArchiveLabel}
         </label>
@@ -580,7 +567,7 @@
       <button
         type="submit"
         disabled={!canStartReceive}
-        class="font-display min-h-11 cursor-pointer rounded-xs bg-[#0078D4] px-6 py-2.5 text-base tracking-wider text-white shadow-2xs transition-colors hover:bg-[#0064b5] disabled:cursor-not-allowed disabled:opacity-45"
+        class="font-display min-h-11 cursor-pointer rounded-xs bg-[#4FA860] px-6 py-2.5 text-base tracking-wider text-[#1A2D3C] shadow-2xs transition-colors hover:bg-[#8CD488] disabled:cursor-not-allowed disabled:opacity-45"
       >
         {copy.lan.startReceive} →
       </button>

@@ -1,11 +1,10 @@
 /**
  * Declarative Registry for Operation Modes and System Migration Modules.
  *
- * Adding a new operation mode (such as Phase 3 Direct LAN Transfer) or a new
- * system migration module (such as VS Code extensions or Windows Terminal
- * config) requires registering one descriptor object here — the Welcome screen,
- * Backup checklist, Restore checklist, live byte estimator, and Summary report
- * render registered entries automatically.
+ * Adding a new operation mode or system migration module requires registering
+ * one descriptor object here — the Welcome screen, Backup checklist, Restore
+ * checklist, live byte estimator, and Summary report render registered entries
+ * automatically.
  */
 
 import { humanBytes } from "./format";
@@ -25,9 +24,7 @@ import type {
 
 export interface OperationModeSpec {
   id: WizardMode;
-  code: string;
-  tag: string;
-  accent: "green" | "blue";
+  context: (copy: Copy) => string;
   title: (copy: Copy) => string;
   description: (copy: Copy) => string;
   cta: (copy: Copy) => string;
@@ -36,27 +33,21 @@ export interface OperationModeSpec {
 export const OPERATION_MODES: readonly OperationModeSpec[] = [
   {
     id: "backup",
-    code: "OP.01",
-    tag: "SOURCE_CAPTURE // .LMG",
-    accent: "green",
+    context: (c) => c.welcome.backupContext,
     title: (c) => c.welcome.backupTitle,
     description: (c) => c.welcome.backupDesc,
     cta: (c) => c.welcome.backupAction,
   },
   {
     id: "restore",
-    code: "OP.02",
-    tag: "TARGET_RESTORE // SHA-256",
-    accent: "blue",
+    context: (c) => c.welcome.restoreContext,
     title: (c) => c.welcome.restoreTitle,
     description: (c) => c.welcome.restoreDesc,
     cta: (c) => c.welcome.restoreAction,
   },
   {
     id: "lan",
-    code: "OP.03",
-    tag: "DIRECT_LAN // SPAKE2 PIN",
-    accent: "green",
+    context: (c) => c.welcome.lanContext,
     title: (c) => c.welcome.lanTitle,
     description: (c) => c.welcome.lanDesc,
     cta: (c) => c.welcome.lanAction,
@@ -65,13 +56,12 @@ export const OPERATION_MODES: readonly OperationModeSpec[] = [
 
 export interface SystemModulePlugin {
   id: ModuleId;
-  code: string;
   requiresAdminOnRestore: boolean;
   isAvailableOnSource: (estimate: SourceEstimate | null) => boolean;
   defaultSelectedOnSource: (estimate: SourceEstimate) => boolean;
   backupTitle: (copy: Copy) => string;
   backupSubtitle: (copy: Copy, estimate: SourceEstimate | null) => string;
-  backupMetric: (estimate: SourceEstimate | null) => string | null;
+  backupMetric: (copy: Copy, estimate: SourceEstimate | null) => string | null;
   backupBytes: (estimate: SourceEstimate | null) => number;
   backupWarning: (copy: Copy, selected: boolean) => string | null;
   isPresentInArchive: (summary: ArchiveSummary) => boolean;
@@ -87,14 +77,13 @@ export interface SystemModulePlugin {
 export const SYSTEM_MODULES: readonly SystemModulePlugin[] = [
   {
     id: "apps",
-    code: "MOD.01",
     requiresAdminOnRestore: true,
     isAvailableOnSource: (est) => (est ? est.winget_available : true),
     defaultSelectedOnSource: (est) => est.winget_available,
     backupTitle: (c) => c.backup.appsLabel,
     backupSubtitle: (c, est) =>
       est?.winget_available ? c.backup.appsAvailable : c.backup.appsUnavailable,
-    backupMetric: () => "WINGET",
+    backupMetric: () => null,
     backupBytes: () => 0,
     backupWarning: () => null,
     isPresentInArchive: (sum) => sum.manifest.apps_included,
@@ -111,7 +100,6 @@ export const SYSTEM_MODULES: readonly SystemModulePlugin[] = [
   },
   {
     id: "wifi",
-    code: "MOD.02",
     requiresAdminOnRestore: true,
     isAvailableOnSource: (est) => (est ? est.wifi_available : true),
     defaultSelectedOnSource: (est) => est.wifi_available && est.wifi_profiles.length > 0,
@@ -124,8 +112,8 @@ export const SYSTEM_MODULES: readonly SystemModulePlugin[] = [
       const preview = list.slice(0, 4).join(", ") + (list.length > 4 ? "…" : "");
       return `${countText} — ${preview}`;
     },
-    backupMetric: (est) =>
-      est ? (est.wifi_available ? `${est.wifi_profiles.length} SSID` : "NO HW") : null,
+    backupMetric: (_c, est) =>
+      est && est.wifi_available ? `${est.wifi_profiles.length}` : null,
     backupBytes: () => 0,
     backupWarning: (c, selected) => (selected ? c.backup.wifiNote : null),
     isPresentInArchive: (sum) => sum.manifest.wifi_included,
@@ -142,13 +130,13 @@ export const SYSTEM_MODULES: readonly SystemModulePlugin[] = [
   },
   {
     id: "wallpaper",
-    code: "MOD.03",
     requiresAdminOnRestore: false,
     isAvailableOnSource: (est) => (est ? est.wallpaper_path !== null : true),
     defaultSelectedOnSource: (est) => est.wallpaper_path !== null,
     backupTitle: (c) => c.backup.wallpaperLabel,
-    backupSubtitle: (c, est) => est?.wallpaper_path ?? c.backup.wallpaperNone,
-    backupMetric: (est) =>
+    backupSubtitle: (c, est) =>
+      est?.wallpaper_path ? c.restore.wallpaperIncluded : c.backup.wallpaperNone,
+    backupMetric: (_c, est) =>
       est && est.wallpaper_bytes > 0 ? humanBytes(est.wallpaper_bytes) : null,
     backupBytes: (est) => est?.wallpaper_bytes ?? 0,
     backupWarning: () => null,
@@ -162,7 +150,7 @@ export const SYSTEM_MODULES: readonly SystemModulePlugin[] = [
     summaryTitle: (c) => c.summary.wallpaperRow,
     captureStatus: (rep) => rep.wallpaper,
     restoreStatus: (rep) => rep.wallpaper,
-    dryRunDetail: (plan) => plan.wallpaper ?? "—",
+    dryRunDetail: (plan) => (plan.wallpaper ? "✓" : "—"),
   },
 ];
 

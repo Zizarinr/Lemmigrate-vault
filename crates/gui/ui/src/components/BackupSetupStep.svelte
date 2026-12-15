@@ -128,9 +128,6 @@
 <form onsubmit={submit} aria-labelledby="backup-heading" class="space-y-5">
   <div class="flex flex-wrap items-start justify-between gap-4">
     <div class="space-y-1">
-      <div class="font-telemetry text-[11px] font-bold tracking-widest text-[#4FA860]">
-        OP.01 // SOURCE CAPTURE CONFIGURATION
-      </div>
       <h1
         id="backup-heading"
         bind:this={headingEl}
@@ -148,7 +145,7 @@
       type="button"
       onclick={runDiscovery}
       disabled={loading}
-      class="font-telemetry min-h-10 cursor-pointer rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface)] px-3.5 py-2 text-xs font-bold uppercase tracking-wider text-[var(--lmg-ink)] transition-colors hover:bg-[var(--lmg-surface-muted)] disabled:cursor-not-allowed disabled:opacity-50"
+      class="min-h-10 cursor-pointer rounded-xs border border-[#0078D4] bg-[var(--lmg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--lmg-blue)] transition-colors hover:bg-[var(--lmg-blue-surface)] disabled:cursor-not-allowed disabled:opacity-50"
     >
       {loading ? copy.backup.scanningMachine : copy.backup.rescan}
     </button>
@@ -164,20 +161,15 @@
     </div>
   {/if}
 
-  <!-- SEC.01: Modular System Capabilities (driven by SYSTEM_MODULES registry) -->
-  <TechPanel code="SEC.01" title={copy.backup.systemLegend} accent="green">
-    {#snippet headerRight()}
-      <StatusPill label={`${SYSTEM_MODULES.length} MOD`} tone="green" />
-    {/snippet}
-
+  <!-- System Settings & Apps -->
+  <TechPanel title={copy.backup.systemLegend} accent="green">
     <div class="divide-y divide-[var(--lmg-border)]">
       {#each SYSTEM_MODULES as mod (mod.id)}
         {@const available = mod.isAvailableOnSource(estimate)}
         <ModuleRow
-          code={mod.code}
           title={mod.backupTitle(copy)}
           subtitle={mod.backupSubtitle(copy, estimate)}
-          metric={mod.backupMetric(estimate)}
+          metric={mod.backupMetric(copy, estimate)}
           warning={mod.backupWarning(copy, selection[mod.id])}
           checked={selection[mod.id]}
           disabled={!available}
@@ -189,18 +181,21 @@
     </div>
   </TechPanel>
 
-  <!-- SEC.02: User Profile Folders -->
-  <TechPanel code="SEC.02" title={copy.backup.foldersLegend} accent="blue">
+  <!-- User Profile Folders (with folder paths preserved in clean monospace) -->
+  <TechPanel title={copy.backup.foldersLegend} accent="blue">
     {#snippet headerRight()}
-      <StatusPill label={`${activeDirectories.length} / ${folders.length} DIR`} tone="blue" />
+      <StatusPill
+        label={copy.backup.selectedCount(activeDirectories.length, folders.length)}
+        tone="blue"
+      />
     {/snippet}
 
     <div class="divide-y divide-[var(--lmg-border)]">
-      {#each folders as folder, idx (folder.path)}
+      {#each folders as folder (folder.path)}
         <ModuleRow
-          code={`DIR.${String(idx + 1).padStart(2, "0")}`}
           title={folder.name}
           subtitle={folder.path}
+          subtitleMono={true}
           metric={folder.exists ? humanBytes(folder.bytes) : copy.backup.folderMissing}
           subMetric={folder.exists ? copy.backup.filesCount(folder.files) : null}
           checked={Boolean(selectedPaths[folder.path])}
@@ -216,15 +211,15 @@
       <button
         type="button"
         onclick={handleAddCustomFolder}
-        class="font-telemetry min-h-10 cursor-pointer rounded-xs border border-dashed border-[#0078D4] px-3.5 py-2 text-xs font-bold tracking-wider text-[var(--lmg-blue)] transition-colors hover:bg-[var(--lmg-blue-surface)]"
+        class="min-h-10 cursor-pointer rounded-xs border border-dashed border-[#0078D4] px-3.5 py-2 text-xs font-semibold text-[var(--lmg-blue)] transition-colors hover:bg-[var(--lmg-blue-surface)]"
       >
         {copy.backup.addCustomFolder}
       </button>
     </div>
   </TechPanel>
 
-  <!-- SEC.03: Output .lmg Archive Destination -->
-  <TechPanel code="SEC.03" title={copy.backup.destinationLabel}>
+  <!-- Output .lmg Destination -->
+  <TechPanel title={copy.backup.destinationLabel}>
     <label for="archive-out-input" class="sr-only">
       {copy.backup.destinationLabel}
     </label>
@@ -247,12 +242,12 @@
     </div>
   </TechPanel>
 
-  <!-- Operational Execution Bar -->
+  <!-- Footer Action Bar -->
   <div
     class="lmg-panel flex flex-wrap items-center justify-between gap-4 rounded-md border-l-3 border-l-[#4FA860] px-5 py-4 shadow-2xs"
   >
     <div aria-live="polite">
-      <span class="font-telemetry block text-[11px] font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]">
+      <span class="block text-xs font-semibold text-[var(--lmg-ink-muted)]">
         {copy.backup.estimatedTotal}
       </span>
       <strong class="font-display text-3xl tracking-wider text-[var(--lmg-ink)]">

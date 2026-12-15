@@ -8,13 +8,13 @@
 
   const styles: Record<NonNullable<Props["tone"]>, string> = {
     green:
-      "border-[#4FA860]/50 bg-[var(--lmg-mint-surface)] text-[var(--lmg-green-strong)]",
+      "border-[#4FA860]/55 bg-[var(--lmg-mint-surface)] text-[var(--lmg-green-strong)]",
     blue:
-      "border-[#0078D4]/50 bg-[var(--lmg-blue-surface)] text-[var(--lmg-blue)]",
+      "border-[#0078D4]/55 bg-[var(--lmg-blue-surface)] text-[var(--lmg-blue)]",
     red:
-      "border-[#E53935]/50 bg-[var(--lmg-red-surface)] text-[var(--lmg-red)]",
+      "border-[#E53935]/55 bg-[var(--lmg-red-surface)] text-[var(--lmg-red)]",
     amber:
-      "border-amber-500/50 bg-amber-100/80 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200",
+      "border-amber-500/55 bg-amber-100/85 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200",
     neutral:
       "border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] text-[var(--lmg-ink-muted)]",
   };
@@ -29,7 +29,7 @@
 </script>
 
 <span
-  class="font-telemetry inline-flex items-center gap-1.5 rounded-xs border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider {styles[
+  class="inline-flex items-center gap-1.5 rounded-xs border px-2.5 py-0.5 text-xs font-semibold {styles[
     tone
   ]}"
 >

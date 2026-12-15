@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { createLogChannel, terminalStore } from "./terminal.svelte";
 import type {
   ArchiveSummary,
   CaptureReport,
@@ -42,6 +43,13 @@ export function normalizeError(err: unknown): ErrorInfo {
 
 export async function getEnvironmentInfo(): Promise<EnvironmentInfo> {
   if (!isTauriRuntime()) {
+    terminalStore.log("info", "[init] probing Windows environment (browser preview)");
+    terminalStore.log("cmd", '$ reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"');
+    terminalStore.log("cmd", "$ net session");
+    terminalStore.log("info", "[uac] running with standard user token");
+    terminalStore.log("cmd", "$ winget --version");
+    terminalStore.log("cmd", "$ netsh wlan show interfaces");
+    terminalStore.log("ok", "[ok] host ready: Windows 11 (build 26200)");
     return {
       user_profile: "C:\\Users\\DemoUser",
       source_os: "Windows 11 (build 26200)",
@@ -56,7 +64,9 @@ export async function getEnvironmentInfo(): Promise<EnvironmentInfo> {
       ],
     };
   }
-  return invoke<EnvironmentInfo>("get_environment_info");
+  return invoke<EnvironmentInfo>("get_environment_info", {
+    onLog: createLogChannel(),
+  });
 }
 
 export async function estimateMachine(
@@ -64,6 +74,12 @@ export async function estimateMachine(
   directories?: string[],
 ): Promise<SourceEstimate> {
   if (!isTauriRuntime()) {
+    terminalStore.log("info", "[scan] estimating user folders & system modules");
+    terminalStore.log(
+      "cmd",
+      '$ reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders"',
+    );
+    terminalStore.log("cmd", "$ netsh wlan show profiles");
     onProgress?.({
       phase: "estimating",
       items_done: 3,
@@ -73,6 +89,7 @@ export async function estimateMachine(
       current_item: "Pictures",
     });
     await new Promise((r) => setTimeout(r, 250));
+    terminalStore.log("ok", "[ok] discovered 1453 files (5.91 GB)");
     return {
       source_os: "Windows 11 (build 26200)",
       is_elevated: false,
@@ -101,12 +118,14 @@ export async function estimateMachine(
   return invoke<SourceEstimate>("estimate_machine", {
     directories: directories ?? null,
     onEvent: channel,
+    onLog: createLogChannel(),
   });
 }
 
 export async function measureFolder(path: string): Promise<FolderEstimate> {
   if (!isTauriRuntime()) {
     const leaf = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+    terminalStore.log("info", `[scan] measuring folder: ${path}`);
     return {
       name: leaf,
       path,
@@ -121,7 +140,9 @@ export async function measureFolder(path: string): Promise<FolderEstimate> {
 
 export async function inspectArchive(archivePath: string): Promise<ArchiveSummary> {
   if (!isTauriRuntime()) {
+    terminalStore.log("info", `[inspect] reading archive header: ${archivePath}`);
     await new Promise((r) => setTimeout(r, 180));
+    terminalStore.log("ok", "[ok] archive valid: 1453 files, 5 app packages, 3 Wi-Fi profiles");
     return {
       archive_bytes: 3_620_000_000,
       manifest: {
@@ -145,7 +166,10 @@ export async function inspectArchive(archivePath: string): Promise<ArchiveSummar
       ],
     };
   }
-  return invoke<ArchiveSummary>("inspect_archive", { archivePath });
+  return invoke<ArchiveSummary>("inspect_archive", {
+    archivePath,
+    onLog: createLogChannel(),
+  });
 }
 
 export async function startCapture(
@@ -153,6 +177,13 @@ export async function startCapture(
   onProgress: (event: ProgressEvent) => void,
 ): Promise<CaptureReport> {
   if (!isTauriRuntime()) {
+    terminalStore.log("info", `[capture] creating backup archive -> ${request.archive_path}`);
+    if (request.selection.apps) {
+      terminalStore.log("cmd", '$ winget export -o "%TEMP%\\winget.json" --accept-source-agreements');
+    }
+    if (request.selection.wifi) {
+      terminalStore.log("cmd", '$ netsh wlan export profile key=clear folder="%TEMP%\\wifi"');
+    }
     const mockStages: ProgressEvent[] = [
       { phase: "exporting_apps", items_done: 0, items_total: null, bytes_done: 0, bytes_total: null, current_item: "winget export" },
       { phase: "exporting_wifi", items_done: 0, items_total: null, bytes_done: 0, bytes_total: null, current_item: "netsh wlan" },
@@ -164,6 +195,7 @@ export async function startCapture(
       onProgress(stage);
       await new Promise((r) => setTimeout(r, 380));
     }
+    terminalStore.log("ok", `[ok] backup written: ${request.archive_path} (1453 files)`);
     return {
       archive_path: request.archive_path,
       source_os: "Windows 11 (build 26200)",
@@ -187,6 +219,7 @@ export async function startCapture(
   return invoke<CaptureReport>("start_capture", {
     request,
     onEvent: channel,
+    onLog: createLogChannel(),
   });
 }
 
@@ -195,6 +228,7 @@ export async function startRestore(
   onProgress: (event: ProgressEvent) => void,
 ): Promise<RestoreOutcome> {
   if (!isTauriRuntime()) {
+    terminalStore.log("info", `[verify] extracting & checking file integrity: ${request.archive_path}`);
     const stages: ProgressEvent[] = [
       { phase: "extracting_archive", items_done: 600, items_total: null, bytes_done: 2_100_000_000, bytes_total: null, current_item: "files/Documents/notes.txt" },
       { phase: "verifying_checksums", items_done: 1458, items_total: 1458, bytes_done: 5_910_020_800, bytes_total: 0, current_item: "files/Pictures/wisuda.png" },
@@ -211,6 +245,18 @@ export async function startRestore(
     for (const stage of stages) {
       onProgress(stage);
       await new Promise((r) => setTimeout(r, 380));
+    }
+
+    if (!request.dry_run) {
+      if (request.selection.wifi) {
+        terminalStore.log("cmd", '$ netsh wlan add profile filename="Wi-Fi-Rumah_5GHz.xml" user=all');
+      }
+      if (request.selection.wallpaper) {
+        terminalStore.log("cmd", '$ powershell.exe -NoProfile -Command "[Win32::SystemParametersInfo SPI_SETDESKWALLPAPER]"');
+      }
+      if (request.selection.apps) {
+        terminalStore.log("cmd", '$ winget import -i "%TEMP%\\winget.json" --accept-package-agreements');
+      }
     }
 
     const plan = {
@@ -233,8 +279,10 @@ export async function startRestore(
     };
 
     if (request.dry_run) {
+      terminalStore.log("ok", "[ok] dry-run verification complete (0 issues)");
       return { mode: "dry_run", plan };
     }
+    terminalStore.log("ok", "[ok] restore complete: 1453 written, 0 skipped");
     return {
       mode: "applied",
       plan,
@@ -257,10 +305,12 @@ export async function startRestore(
   return invoke<RestoreOutcome>("start_restore", {
     request,
     onEvent: channel,
+    onLog: createLogChannel(),
   });
 }
 
 export async function cancelOperation(): Promise<boolean> {
+  terminalStore.log("warn", "[warn] cancellation requested by user");
   if (!isTauriRuntime()) {
     return true;
   }
@@ -268,6 +318,7 @@ export async function cancelOperation(): Promise<boolean> {
 }
 
 export async function relaunchAsAdmin(): Promise<void> {
+  terminalStore.log("cmd", "$ powershell.exe -Command \"Start-Process -Verb RunAs\"");
   if (!isTauriRuntime()) {
     return;
   }
@@ -276,7 +327,9 @@ export async function relaunchAsAdmin(): Promise<void> {
 
 export async function scanLanPeers(timeoutMs = 2400): Promise<DiscoveredPeer[]> {
   if (!isTauriRuntime()) {
+    terminalStore.log("info", "[lan] scanning local network via mDNS (_lemmigrate._tcp.local.)");
     await new Promise((r) => setTimeout(r, 450));
+    terminalStore.log("ok", "[ok] LAN scan found 1 sender device(s)");
     return [
       {
         session_id: "a4f90c12",
@@ -288,7 +341,10 @@ export async function scanLanPeers(timeoutMs = 2400): Promise<DiscoveredPeer[]> 
       },
     ];
   }
-  return invoke<DiscoveredPeer[]>("scan_lan_peers", { timeoutMs });
+  return invoke<DiscoveredPeer[]>("scan_lan_peers", {
+    timeoutMs,
+    onLog: createLogChannel(),
+  });
 }
 
 export async function startLanSend(
@@ -298,6 +354,7 @@ export async function startLanSend(
   if (!isTauriRuntime()) {
     const cleaned = (request.pin ?? "").replace(/[\s-]/g, "");
     const demoPin = cleaned.length === 6 ? cleaned : "482910";
+    terminalStore.log("info", "[lan] listening on port 53120 — waiting for receiver PIN");
     onEvent({
       kind: "ready",
       data: {
@@ -334,6 +391,7 @@ export async function startLanSend(
       },
     });
     await new Promise((r) => setTimeout(r, 600));
+    terminalStore.log("ok", "[ok] LAN transfer finished -> 192.168.1.38:60114");
     return {
       send_report: {
         peer_addr: "192.168.1.38:60114",
@@ -351,6 +409,7 @@ export async function startLanSend(
   return invoke<LanSendOutcome>("start_lan_send", {
     request,
     onEvent: channel,
+    onLog: createLogChannel(),
   });
 }
 
@@ -359,6 +418,9 @@ export async function startLanReceive(
   onProgress: (event: ProgressEvent) => void,
 ): Promise<ReceiveReport> {
   if (!isTauriRuntime()) {
+    const saved =
+      request.output_path?.trim() || "C:\\Users\\DemoUser\\Downloads\\Lemmigrate-Transfer.lmg";
+    terminalStore.log("info", `[lan] connecting to ${request.peer_addr} -> saving to ${saved}`);
     onProgress({
       phase: "receiving_archive",
       items_done: 0,
@@ -368,8 +430,7 @@ export async function startLanReceive(
       current_item: "LAPTOP-LAMA-ZIA (lemmigrate-lan-staging.lmg)",
     });
     await new Promise((r) => setTimeout(r, 800));
-    const saved =
-      request.output_path?.trim() || "C:\\Users\\DemoUser\\Downloads\\Lemmigrate-Transfer.lmg";
+    terminalStore.log("ok", `[ok] received & verified ${saved}`);
     return {
       output_path: saved,
       source_device: "LAPTOP-LAMA-ZIA",
@@ -386,6 +447,7 @@ export async function startLanReceive(
   return invoke<ReceiveReport>("start_lan_receive", {
     request,
     onEvent: channel,
+    onLog: createLogChannel(),
   });
 }
 

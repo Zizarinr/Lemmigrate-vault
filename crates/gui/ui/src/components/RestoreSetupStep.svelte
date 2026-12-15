@@ -55,6 +55,7 @@
   let selection: Selection = $state(createSelection(true));
   let overwrite = $state(false);
   let dryRun = $state(true);
+  let confirmingOverwrite = $state(false);
 
   async function loadSummary(path: string) {
     if (!path.trim()) return;
@@ -100,9 +101,12 @@
     Boolean(envInfo && !envInfo.is_elevated && !dryRun && selectionRequiresAdmin(selection)),
   );
 
-  function submit(e: SubmitEvent) {
-    e.preventDefault();
-    if (!archivePath.trim() || inspecting || inspectError !== null) return;
+  let canSubmit = $derived(
+    archivePath.trim().length > 0 && !inspecting && inspectError === null,
+  );
+
+  function dispatchRestore() {
+    confirmingOverwrite = false;
     onStartRestore({
       archive_path: archivePath.trim(),
       destination: destination.trim() || null,
@@ -111,13 +115,20 @@
       selection: { ...selection },
     });
   }
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!canSubmit) return;
+    if (!dryRun && overwrite && !confirmingOverwrite) {
+      confirmingOverwrite = true;
+      return;
+    }
+    dispatchRestore();
+  }
 </script>
 
 <form onsubmit={submit} aria-labelledby="restore-heading" class="space-y-5">
   <div class="space-y-1">
-    <div class="font-telemetry text-[11px] font-bold tracking-widest text-[var(--lmg-blue)]">
-      OP.02 // TARGET RESTORE &amp; SHA-256 VERIFICATION
-    </div>
     <h1
       id="restore-heading"
       bind:this={headingEl}
@@ -131,8 +142,8 @@
     </p>
   </div>
 
-  <!-- SEC.01: Source .lmg Archive Picker -->
-  <TechPanel code="SEC.01" title={copy.restore.archiveLabel} accent="blue">
+  <!-- Source .lmg Archive Picker -->
+  <TechPanel title={copy.restore.archiveLabel} accent="green">
     <label for="archive-in-input" class="sr-only">
       {copy.restore.archiveLabel}
     </label>
@@ -149,14 +160,14 @@
       <button
         type="button"
         onclick={handlePickArchive}
-        class="font-display min-h-11 cursor-pointer rounded-xs bg-[#0078D4] px-4 py-2 text-base tracking-wider text-white transition-colors hover:bg-[#0064b5]"
+        class="font-display min-h-11 cursor-pointer rounded-xs border border-[var(--lmg-border-strong)] bg-[var(--lmg-surface)] px-4 py-2 text-base tracking-wider text-[var(--lmg-ink)] transition-colors hover:bg-[var(--lmg-surface-muted)]"
       >
         {copy.restore.browseOpen}
       </button>
     </div>
 
     {#if inspecting}
-      <p aria-live="polite" class="font-telemetry mt-3 text-xs font-semibold text-[var(--lmg-blue)]">
+      <p aria-live="polite" class="mt-3 text-xs font-semibold text-[var(--lmg-blue)]">
         {copy.restore.inspecting}
       </p>
     {/if}
@@ -173,17 +184,12 @@
   </TechPanel>
 
   {#if summary}
-    {@const activeSummary = summary}
-    <!-- SEC.02: Detected Archive Telemetry -->
+    <!-- Detected Archive Summary -->
     <div aria-live="polite">
-      <TechPanel code="SEC.02" title={copy.restore.sourceCardTitle} accent="green">
-        {#snippet headerRight()}
-          <StatusPill label={`SCHEMA v${activeSummary.manifest.schema_version}`} tone="green" />
-        {/snippet}
-
+      <TechPanel title={copy.restore.sourceCardTitle} accent="blue">
         <dl class="grid gap-3 text-xs sm:grid-cols-3">
           <div class="lmg-panel-muted rounded-xs p-3">
-            <dt class="font-telemetry text-[10px] font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]">
+            <dt class="font-semibold text-[var(--lmg-ink-muted)]">
               {copy.restore.capturedFrom}
             </dt>
             <dd class="mt-1 font-semibold text-[var(--lmg-ink)]">
@@ -191,7 +197,7 @@
             </dd>
           </div>
           <div class="lmg-panel-muted rounded-xs p-3">
-            <dt class="font-telemetry text-[10px] font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]">
+            <dt class="font-semibold text-[var(--lmg-ink-muted)]">
               {copy.restore.capturedAt}
             </dt>
             <dd class="font-telemetry mt-1 font-semibold text-[var(--lmg-ink)]">
@@ -199,7 +205,7 @@
             </dd>
           </div>
           <div class="lmg-panel-muted rounded-xs p-3">
-            <dt class="font-telemetry text-[10px] font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]">
+            <dt class="font-semibold text-[var(--lmg-ink-muted)]">
               {copy.restore.archiveSize}
             </dt>
             <dd class="font-display mt-0.5 text-xl tracking-wider text-[var(--lmg-ink)]">
@@ -212,7 +218,7 @@
           <div class="mt-3 flex flex-wrap gap-1.5">
             {#each summary.folders as folder (folder.name)}
               <span
-                class="font-telemetry rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--lmg-ink)]"
+                class="rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--lmg-ink)]"
               >
                 {folder.name}: {folder.file_count}
               </span>
@@ -222,35 +228,25 @@
       </TechPanel>
     </div>
 
-    <!-- SEC.03: Modular Restore Component Checklist (driven by SYSTEM_MODULES registry) -->
-    <TechPanel code="SEC.03" title={copy.restore.categoriesLegend} accent="green">
+    <!-- Items to Restore -->
+    <TechPanel title={copy.restore.categoriesLegend} accent="green">
       <div class="divide-y divide-[var(--lmg-border)]">
         <div class="flex min-h-11 flex-wrap items-center justify-between gap-2 px-2 pb-2.5">
-          <div class="flex items-center gap-2">
-            <span
-              class="font-telemetry rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[var(--lmg-ink-muted)]"
-            >
-              FILES.00
-            </span>
-            <span class="text-sm font-semibold text-[var(--lmg-ink)]">
-              {copy.restore.foldersIncluded(summary.user_file_count)}
-            </span>
-          </div>
-          <StatusPill label="SHA-256" tone="green" />
+          <span class="text-sm font-semibold text-[var(--lmg-ink)]">
+            {copy.restore.foldersIncluded(summary.user_file_count)}
+          </span>
+          <StatusPill label={copy.restore.integrityBadge} tone="green" />
         </div>
 
         {#each SYSTEM_MODULES as mod (mod.id)}
           {@const present = mod.isPresentInArchive(summary)}
           {@const hostSupported = mod.isAvailableOnTarget(envInfo)}
           <ModuleRow
-            code={mod.code}
             title={mod.restoreLabel(copy, summary)}
             subtitle={present && !hostSupported ? mod.targetUnavailableNote(copy) : ""}
-            metric={!hostSupported && present
-              ? "NO HW"
-              : mod.requiresAdminOnRestore && present
-                ? "ADMIN"
-                : null}
+            metric={mod.requiresAdminOnRestore && present && hostSupported
+              ? copy.restore.adminRecommendedBadge
+              : null}
             checked={selection[mod.id]}
             disabled={!present || !hostSupported}
             onToggle={(next) => {
@@ -262,13 +258,13 @@
     </TechPanel>
   {/if}
 
-  <!-- SEC.04: Destination & Safety Controls -->
-  <TechPanel code="SEC.04" title={copy.restore.optionsLegend}>
+  <!-- Destination & Safety Options -->
+  <TechPanel title={copy.restore.optionsLegend}>
     <div class="space-y-4">
       <div>
         <label
           for="restore-dest-input"
-          class="font-telemetry block text-xs font-bold uppercase tracking-wider text-[var(--lmg-ink-muted)]"
+          class="block text-xs font-semibold text-[var(--lmg-ink-muted)]"
         >
           {copy.restore.destinationLabel}
         </label>
@@ -291,23 +287,21 @@
 
       <div class="divide-y divide-[var(--lmg-border)] border-t border-[var(--lmg-border)] pt-2">
         <ModuleRow
-          code="SAFE.01"
           title={copy.restore.dryRunLabel}
           subtitle={copy.restore.dryRunDesc}
-          metric="ZERO-RISK"
           checked={dryRun}
           onToggle={(next) => {
             dryRun = next;
+            confirmingOverwrite = false;
           }}
         />
         <ModuleRow
-          code="SAFE.02"
           title={copy.restore.overwriteLabel}
           subtitle={copy.restore.overwriteDesc}
-          metric={overwrite ? "DESTRUCTIVE" : "PROTECTED"}
           checked={overwrite}
           onToggle={(next) => {
             overwrite = next;
+            confirmingOverwrite = false;
           }}
         />
       </div>
@@ -317,38 +311,63 @@
   {#if needsAdminAdvisory}
     <div
       role="status"
-      class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#E53935]/60 border-l-3 border-l-[#E53935] bg-[var(--lmg-red-surface)] p-4 text-xs text-[var(--lmg-ink)]"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/60 border-l-3 border-l-amber-500 bg-amber-100/75 p-4 text-xs text-[var(--lmg-ink)] dark:bg-amber-950/45"
     >
       <div class="max-w-xl space-y-0.5">
-        <p class="font-semibold text-[var(--lmg-red)]">{copy.restore.adminNoticeTitle}</p>
+        <p class="font-semibold">{copy.restore.adminNoticeTitle}</p>
         <p class="text-[var(--lmg-ink-muted)]">{copy.restore.adminNoticeBody}</p>
       </div>
       <button
         type="button"
         onclick={onRelaunchAdmin}
-        class="font-display min-h-10 cursor-pointer rounded-xs bg-[#E53935] px-4 py-2 text-sm tracking-wider text-white transition-colors hover:bg-[#c62828]"
+        class="font-display min-h-10 cursor-pointer rounded-xs border border-[var(--lmg-border-strong)] bg-[var(--lmg-surface)] px-4 py-2 text-sm tracking-wider text-[var(--lmg-ink)] transition-colors hover:bg-[var(--lmg-surface-muted)]"
       >
         {copy.relaunchAdmin}
       </button>
     </div>
   {/if}
 
-  <div class="flex flex-wrap items-center justify-end gap-3">
-    <button
-      type="button"
-      onclick={onBack}
-      class="font-display min-h-11 cursor-pointer rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface)] px-4 py-2.5 text-base tracking-wider text-[var(--lmg-ink)] transition-colors hover:bg-[var(--lmg-surface-muted)]"
+  {#if confirmingOverwrite}
+    <div
+      role="alert"
+      class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#E53935] border-l-3 bg-[var(--lmg-red-surface)] p-4 text-sm text-[var(--lmg-ink)]"
     >
-      {copy.restore.back}
-    </button>
-    <button
-      type="submit"
-      disabled={!archivePath.trim() || inspecting || inspectError !== null}
-      class="font-display min-h-11 cursor-pointer rounded-xs px-6 py-2.5 text-base tracking-wider shadow-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-45 {dryRun
-        ? 'bg-[#0078D4] text-white hover:bg-[#0064b5]'
-        : 'bg-[#4FA860] text-[#1A2D3C] hover:bg-[#8CD488]'}"
-    >
-      {dryRun ? copy.restore.startDryRun : copy.restore.startRestore} →
-    </button>
-  </div>
+      <p class="font-semibold">{copy.confirm.overwritePrompt}</p>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onclick={() => (confirmingOverwrite = false)}
+          class="font-display min-h-10 cursor-pointer rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface)] px-4 py-2 text-sm tracking-wider text-[var(--lmg-ink)] hover:bg-[var(--lmg-surface-muted)]"
+        >
+          {copy.confirm.dismiss}
+        </button>
+        <button
+          type="button"
+          onclick={dispatchRestore}
+          class="font-display min-h-10 cursor-pointer rounded-xs bg-[#E53935] px-4 py-2 text-sm tracking-wider text-white hover:bg-[#c62828]"
+        >
+          {copy.confirm.overwriteYes}
+        </button>
+      </div>
+    </div>
+  {:else}
+    <div class="flex flex-wrap items-center justify-end gap-3">
+      <button
+        type="button"
+        onclick={onBack}
+        class="font-display min-h-11 cursor-pointer rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface)] px-4 py-2.5 text-base tracking-wider text-[var(--lmg-ink)] transition-colors hover:bg-[var(--lmg-surface-muted)]"
+      >
+        {copy.restore.back}
+      </button>
+      <button
+        type="submit"
+        disabled={!canSubmit}
+        class="font-display min-h-11 cursor-pointer rounded-xs px-6 py-2.5 text-base tracking-wider shadow-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-45 {dryRun
+          ? 'bg-[#0078D4] text-white hover:bg-[#0064b5]'
+          : 'bg-[#4FA860] text-[#1A2D3C] hover:bg-[#8CD488]'}"
+      >
+        {dryRun ? copy.restore.startDryRun : copy.restore.startRestore} →
+      </button>
+    </div>
+  {/if}
 </form>

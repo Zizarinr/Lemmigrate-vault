@@ -21,14 +21,16 @@ use lemmigrate_core::network::{
     self, DiscoveredPeer, ReceiveOptions, ReceiveReport, SendOptions, SendReport, SenderReady,
 };
 use lemmigrate_core::packager::{self, ARCHIVE_EXTENSION, ArchiveSummary};
-use lemmigrate_core::process::{CommandRunner as _, SystemRunner};
-use lemmigrate_core::progress::ProgressEvent;
+use lemmigrate_core::process::{CommandRunner, SystemRunner};
+use lemmigrate_core::progress::{ProgressEvent, ProgressSink};
 use lemmigrate_core::restore::{self, OverwritePolicy, RestoreOptions, RestorePlan, RestoreReport};
 use lemmigrate_core::{
-    DEFAULT_USER_DIRS, ErrorInfo, KnownFolders, ModuleDescriptor, elevation, modules, wifi, winget,
+    CancelToken, DEFAULT_USER_DIRS, ErrorInfo, KnownFolders, ModuleDescriptor, elevation, modules,
+    wifi, winget,
 };
 
 use crate::state::MigrationState;
+use crate::terminal::{LogKind, TerminalLogEntry, channel_runner, send_log};
 
 /// Host profile and privilege metadata loaded when the wizard boots.
 #[derive(Debug, Clone, Serialize)]
@@ -145,11 +147,14 @@ pub struct LanReceiveRequest {
 ///
 /// Returns [`ErrorInfo`] if the background worker fails or `%USERPROFILE%` is unset.
 #[tauri::command]
-pub async fn get_environment_info() -> Result<EnvironmentInfo, ErrorInfo> {
-    run_blocking(|| {
+pub async fn get_environment_info(
+    on_log: Channel<TerminalLogEntry>,
+) -> Result<EnvironmentInfo, ErrorInfo> {
+    run_blocking(move || {
+        send_log(&on_log, LogKind::Info, "[init] probing Windows environment");
         let home = user_profile_path()?;
-        let runner = SystemRunner;
-        Ok(EnvironmentInfo {
+        let runner = channel_runner(&on_log);
+        let info = EnvironmentInfo {
             user_profile: home.display().to_string(),
             source_os: capture::detect_source_os(&runner),
             is_elevated: elevation::is_elevated(&runner),
@@ -160,7 +165,16 @@ pub async fn get_environment_info() -> Result<EnvironmentInfo, ErrorInfo> {
                 .map(|&name| name.to_string())
                 .collect(),
             modules: modules::catalog(),
-        })
+        };
+        send_log(
+            &on_log,
+            LogKind::Ok,
+            format!(
+                "[ok] host ready: {} (winget={}, wifi={})",
+                info.source_os, info.winget_available, info.wifi_available
+            ),
+        );
+        Ok(info)
     })
     .await
 }
@@ -177,28 +191,45 @@ pub async fn estimate_machine(
     state: State<'_, MigrationState>,
     directories: Option<Vec<String>>,
     on_event: Channel<ProgressEvent>,
+    on_log: Channel<TerminalLogEntry>,
 ) -> Result<SourceEstimate, ErrorInfo> {
     let (cancel, guard) = state.start_job()?;
 
     run_blocking(move || {
         let _guard = guard;
+        send_log(
+            &on_log,
+            LogKind::Info,
+            "[scan] estimating user folders & system modules",
+        );
         let home = user_profile_path()?;
+        let runner = channel_runner(&on_log);
         let sink = |event: &ProgressEvent| {
             let _ = on_event.send(event.clone());
         };
 
-        match directories {
+        let result = match directories {
             Some(list) if !list.is_empty() => {
                 let paths: Vec<PathBuf> = list.into_iter().map(PathBuf::from).collect();
-                estimate::estimate_source_with_progress(&paths, &SystemRunner, &sink, &cancel)
+                estimate::estimate_source_with_progress(&paths, &runner, &sink, &cancel)
                     .map_err(ErrorInfo::from)
             }
             _ => {
-                let named = estimate::standard_named_profile_paths(&home, &SystemRunner);
-                estimate::estimate_named_source_with_progress(&named, &SystemRunner, &sink, &cancel)
+                let named = estimate::standard_named_profile_paths(&home, &runner);
+                estimate::estimate_named_source_with_progress(&named, &runner, &sink, &cancel)
                     .map_err(ErrorInfo::from)
             }
-        }
+        }?;
+
+        send_log(
+            &on_log,
+            LogKind::Ok,
+            format!(
+                "[ok] discovered {} files ({} bytes)",
+                result.total_files, result.total_bytes
+            ),
+        );
+        Ok(result)
     })
     .await
 }
@@ -221,8 +252,30 @@ pub async fn measure_folder(path: String) -> Result<FolderEstimate, ErrorInfo> {
 /// Returns [`ErrorInfo`] if `archive_path` is missing, corrupted, or uses an
 /// unsupported schema version.
 #[tauri::command]
-pub async fn inspect_archive(archive_path: String) -> Result<ArchiveSummary, ErrorInfo> {
-    run_blocking(move || packager::inspect(Path::new(&archive_path)).map_err(ErrorInfo::from)).await
+pub async fn inspect_archive(
+    archive_path: String,
+    on_log: Channel<TerminalLogEntry>,
+) -> Result<ArchiveSummary, ErrorInfo> {
+    run_blocking(move || {
+        send_log(
+            &on_log,
+            LogKind::Info,
+            format!("[inspect] reading archive header: {archive_path}"),
+        );
+        let summary = packager::inspect(Path::new(&archive_path)).map_err(ErrorInfo::from)?;
+        send_log(
+            &on_log,
+            LogKind::Ok,
+            format!(
+                "[ok] archive valid: {} files, {} app packages, {} Wi-Fi profiles",
+                summary.user_file_count,
+                summary.packages.len(),
+                summary.wifi_profile_count
+            ),
+        );
+        Ok(summary)
+    })
+    .await
 }
 
 /// Executes a full backup capture on a background worker thread, streaming
@@ -237,6 +290,7 @@ pub async fn start_capture(
     state: State<'_, MigrationState>,
     request: CaptureRequest,
     on_event: Channel<ProgressEvent>,
+    on_log: Channel<TerminalLogEntry>,
 ) -> Result<CaptureReport, ErrorInfo> {
     if request.directories.is_empty() && request.selection == Selection::none() {
         return Err(ErrorInfo {
@@ -250,10 +304,19 @@ pub async fn start_capture(
 
     run_blocking(move || {
         let _guard = guard;
+        let runner = channel_runner(&on_log);
         let archive_path = ensure_lmg_extension(PathBuf::from(request.archive_path.trim()));
+        send_log(
+            &on_log,
+            LogKind::Info,
+            format!(
+                "[capture] creating backup archive -> {}",
+                archive_path.display()
+            ),
+        );
         let directories: Vec<PathBuf> =
             request.directories.into_iter().map(PathBuf::from).collect();
-        let folder_names = resolve_source_folder_aliases();
+        let folder_names = resolve_source_folder_aliases(&runner);
 
         let options = CaptureOptions {
             archive_path,
@@ -266,7 +329,18 @@ pub async fn start_capture(
             let _ = on_event.send(event.clone());
         };
 
-        capture::run_with_progress(&options, &SystemRunner, &sink, &cancel).map_err(ErrorInfo::from)
+        let report = capture::run_with_progress(&options, &runner, &sink, &cancel)
+            .map_err(ErrorInfo::from)?;
+        send_log(
+            &on_log,
+            LogKind::Ok,
+            format!(
+                "[ok] backup written: {} ({} files)",
+                report.archive_path.display(),
+                report.files
+            ),
+        );
+        Ok(report)
     })
     .await
 }
@@ -283,11 +357,13 @@ pub async fn start_restore(
     state: State<'_, MigrationState>,
     request: RestoreRequest,
     on_event: Channel<ProgressEvent>,
+    on_log: Channel<TerminalLogEntry>,
 ) -> Result<RestoreOutcome, ErrorInfo> {
     let (cancel, guard) = state.start_job()?;
 
     run_blocking(move || {
         let _guard = guard;
+        let runner = channel_runner(&on_log);
         let home = user_profile_path()?;
         let (destination, use_known_folders) = match request.destination {
             Some(ref custom) if !custom.trim().is_empty() => {
@@ -299,7 +375,7 @@ pub async fn start_restore(
         };
 
         let folder_targets = if use_known_folders {
-            KnownFolders::resolve_for_target(&home, &SystemRunner)
+            KnownFolders::resolve_for_target(&home, &runner)
         } else {
             BTreeMap::new()
         };
@@ -322,20 +398,49 @@ pub async fn start_restore(
             let _ = on_event.send(event.clone());
         };
 
+        send_log(
+            &on_log,
+            LogKind::Info,
+            format!(
+                "[verify] extracting & checking file integrity: {}",
+                options.archive_path.display()
+            ),
+        );
         let prepared =
             restore::prepare_with_progress(&options, &sink, &cancel).map_err(ErrorInfo::from)?;
 
         if request.dry_run {
+            send_log(
+                &on_log,
+                LogKind::Ok,
+                format!(
+                    "[ok] dry-run verification complete ({} issues)",
+                    prepared.plan().issues.len()
+                ),
+            );
             return Ok(RestoreOutcome::DryRun {
                 plan: prepared.plan().clone(),
             });
         }
 
+        send_log(
+            &on_log,
+            LogKind::Info,
+            "[restore] applying verified files & settings",
+        );
         let plan = prepared.plan().clone();
         let report = prepared
-            .apply_with_progress(&options, &SystemRunner, &sink, &cancel)
+            .apply_with_progress(&options, &runner, &sink, &cancel)
             .map_err(ErrorInfo::from)?;
 
+        send_log(
+            &on_log,
+            LogKind::Ok,
+            format!(
+                "[ok] restore complete: {} written, {} skipped",
+                report.files_written, report.files_skipped
+            ),
+        );
         Ok(RestoreOutcome::Applied { plan, report })
     })
     .await
@@ -352,13 +457,25 @@ pub async fn start_restore(
 pub async fn scan_lan_peers(
     state: State<'_, MigrationState>,
     timeout_ms: Option<u64>,
+    on_log: Channel<TerminalLogEntry>,
 ) -> Result<Vec<DiscoveredPeer>, ErrorInfo> {
     let (cancel, guard) = state.start_job()?;
     let wait = Duration::from_millis(timeout_ms.unwrap_or(2400).clamp(400, 15_000));
 
     run_blocking(move || {
         let _guard = guard;
-        network::discover_peers(wait, &cancel).map_err(ErrorInfo::from)
+        send_log(
+            &on_log,
+            LogKind::Info,
+            "[lan] scanning local network via mDNS (_lemmigrate._tcp.local.)",
+        );
+        let peers = network::discover_peers(wait, &cancel).map_err(ErrorInfo::from)?;
+        send_log(
+            &on_log,
+            LogKind::Ok,
+            format!("[ok] LAN scan found {} sender device(s)", peers.len()),
+        );
+        Ok(peers)
     })
     .await
 }
@@ -375,6 +492,7 @@ pub async fn start_lan_send(
     state: State<'_, MigrationState>,
     request: LanSendRequest,
     on_event: Channel<LanSendEvent>,
+    on_log: Channel<TerminalLogEntry>,
 ) -> Result<LanSendOutcome, ErrorInfo> {
     let existing = request
         .existing_archive_path
@@ -399,6 +517,7 @@ pub async fn start_lan_send(
 
     run_blocking(move || {
         let _guard = guard;
+        let runner = channel_runner(&on_log);
         let pin = match request
             .pin
             .as_deref()
@@ -413,43 +532,44 @@ pub async fn start_lan_send(
             let _ = on_event.send(LanSendEvent::Progress(event.clone()));
         };
 
-        let (_temp_dir, archive_path, capture_report) = if let Some(path) = existing {
-            (None, path, None)
-        } else {
-            let temp = tempfile::tempdir().map_err(|err| ErrorInfo {
-                code: "io_error",
-                message: "Could not create temporary staging directory for LAN transfer."
-                    .to_string(),
-                detail: err.to_string(),
-            })?;
-            let staged_lmg = temp.path().join("lemmigrate-lan-staging.lmg");
-            let directories: Vec<PathBuf> =
-                request.directories.into_iter().map(PathBuf::from).collect();
+        let (_temp_dir, archive_path, capture_report) = stage_or_open_lan_archive(
+            existing,
+            request.directories,
+            request.selection,
+            &runner,
+            &progress_sink,
+            &cancel,
+            &on_log,
+        )?;
 
-            let cap_opts = CaptureOptions {
-                archive_path: staged_lmg.clone(),
-                directories,
-                selection: request.selection,
-                folder_names: resolve_source_folder_aliases(),
-            };
-            let report =
-                capture::run_with_progress(&cap_opts, &SystemRunner, &progress_sink, &cancel)
-                    .map_err(ErrorInfo::from)?;
-            (Some(temp), staged_lmg, Some(report))
-        };
-
-        let source_os = capture::detect_source_os(&SystemRunner);
+        let source_os = capture::detect_source_os(&runner);
         let mut send_opts = SendOptions::new(archive_path, pin, source_os);
         send_opts.bind_addr = SocketAddr::from(([0, 0, 0, 0], 0));
         send_opts.advertise_mdns = request.advertise_mdns;
 
         let ready_cb = |ready: &SenderReady| {
+            send_log(
+                &on_log,
+                LogKind::Info,
+                format!(
+                    "[lan] listening on port {} (mDNS={}) — waiting for receiver PIN",
+                    ready.bind_port, ready.mdns_active
+                ),
+            );
             let _ = on_event.send(LanSendEvent::Ready(ready.clone()));
         };
 
         let send_report =
             network::send_archive_with_progress(&send_opts, &ready_cb, &progress_sink, &cancel)
                 .map_err(ErrorInfo::from)?;
+        send_log(
+            &on_log,
+            LogKind::Ok,
+            format!(
+                "[ok] LAN transfer finished -> {} ({} bytes)",
+                send_report.peer_addr, send_report.bytes_streamed
+            ),
+        );
 
         Ok(LanSendOutcome {
             send_report,
@@ -457,6 +577,51 @@ pub async fn start_lan_send(
         })
     })
     .await
+}
+
+fn stage_or_open_lan_archive<R>(
+    existing: Option<PathBuf>,
+    directories: Vec<String>,
+    selection: Selection,
+    runner: &R,
+    progress_sink: &dyn ProgressSink,
+    cancel: &CancelToken,
+    on_log: &Channel<TerminalLogEntry>,
+) -> Result<(Option<tempfile::TempDir>, PathBuf, Option<CaptureReport>), ErrorInfo>
+where
+    R: CommandRunner,
+{
+    if let Some(path) = existing {
+        send_log(
+            on_log,
+            LogKind::Info,
+            format!("[lan] using existing archive: {}", path.display()),
+        );
+        return Ok((None, path, None));
+    }
+
+    send_log(
+        on_log,
+        LogKind::Info,
+        "[lan] staging live backup archive before transfer",
+    );
+    let temp = tempfile::tempdir().map_err(|err| ErrorInfo {
+        code: "io_error",
+        message: "Could not create temporary staging directory for LAN transfer.".to_string(),
+        detail: err.to_string(),
+    })?;
+    let staged_lmg = temp.path().join("lemmigrate-lan-staging.lmg");
+    let dir_paths: Vec<PathBuf> = directories.into_iter().map(PathBuf::from).collect();
+
+    let cap_opts = CaptureOptions {
+        archive_path: staged_lmg.clone(),
+        directories: dir_paths,
+        selection,
+        folder_names: resolve_source_folder_aliases(runner),
+    };
+    let report = capture::run_with_progress(&cap_opts, runner, progress_sink, cancel)
+        .map_err(ErrorInfo::from)?;
+    Ok((Some(temp), staged_lmg, Some(report)))
 }
 
 /// Connects to a sender PC on the local network, authenticates with the 6-digit
@@ -472,31 +637,53 @@ pub async fn start_lan_receive(
     state: State<'_, MigrationState>,
     request: LanReceiveRequest,
     on_event: Channel<ProgressEvent>,
+    on_log: Channel<TerminalLogEntry>,
 ) -> Result<ReceiveReport, ErrorInfo> {
     let (cancel, guard) = state.start_job()?;
 
     run_blocking(move || {
         let _guard = guard;
+        let runner = channel_runner(&on_log);
         let output_path = match request.output_path {
             Some(ref custom) if !custom.trim().is_empty() => {
                 ensure_lmg_extension(PathBuf::from(custom.trim()))
             }
-            _ => default_lan_download_path()?,
+            _ => default_lan_download_path(&runner)?,
         };
 
+        send_log(
+            &on_log,
+            LogKind::Info,
+            format!(
+                "[lan] connecting to {} -> saving to {}",
+                request.peer_addr,
+                output_path.display()
+            ),
+        );
         let options = ReceiveOptions::new(request.peer_addr, request.pin, output_path);
         let sink = |event: &ProgressEvent| {
             let _ = on_event.send(event.clone());
         };
 
-        network::receive_archive_with_progress(&options, &sink, &cancel).map_err(ErrorInfo::from)
+        let report = network::receive_archive_with_progress(&options, &sink, &cancel)
+            .map_err(ErrorInfo::from)?;
+        send_log(
+            &on_log,
+            LogKind::Ok,
+            format!(
+                "[ok] received & verified {} ({} bytes)",
+                report.output_path.display(),
+                report.bytes_received
+            ),
+        );
+        Ok(report)
     })
     .await
 }
 
-fn default_lan_download_path() -> Result<PathBuf, ErrorInfo> {
+fn default_lan_download_path(runner: &impl CommandRunner) -> Result<PathBuf, ErrorInfo> {
     let home = user_profile_path()?;
-    let known = KnownFolders::resolve_for_target(&home, &SystemRunner);
+    let known = KnownFolders::resolve_for_target(&home, runner);
     let downloads = known
         .get("Downloads")
         .cloned()
@@ -509,11 +696,11 @@ fn default_lan_download_path() -> Result<PathBuf, ErrorInfo> {
     Ok(dir.join("Lemmigrate-Transfer.lmg"))
 }
 
-fn resolve_source_folder_aliases() -> BTreeMap<PathBuf, String> {
+fn resolve_source_folder_aliases(runner: &impl CommandRunner) -> BTreeMap<PathBuf, String> {
     let Ok(home) = user_profile_path() else {
         return BTreeMap::new();
     };
-    let known = KnownFolders::resolve_for_source(&home, &SystemRunner);
+    let known = KnownFolders::resolve_for_source(&home, runner);
     let mut aliases = BTreeMap::new();
     for (canonical, path) in known.ordered_paths() {
         aliases.insert(path, canonical);

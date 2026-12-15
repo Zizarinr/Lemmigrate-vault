@@ -1,8 +1,9 @@
 <script lang="ts">
   interface Props {
-    code: string;
+    code?: string;
     title: string;
     subtitle?: string;
+    subtitleMono?: boolean;
     metric?: string | null;
     subMetric?: string | null;
     warning?: string | null;
@@ -12,9 +13,10 @@
   }
 
   let {
-    code,
+    code = "",
     title,
     subtitle = "",
+    subtitleMono = false,
     metric = null,
     subMetric = null,
     warning = null,
@@ -36,21 +38,27 @@
         {checked}
         {disabled}
         onchange={(e) => onToggle((e.currentTarget as HTMLInputElement).checked)}
-        class="mt-1 h-4 w-4 accent-[#4FA860]"
+        class="mt-1 h-4 w-4 shrink-0 accent-[#4FA860]"
       />
       <span>
         <span class="flex flex-wrap items-center gap-2">
-          <span
-            class="font-telemetry rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-[var(--lmg-ink-muted)]"
-          >
-            {code}
-          </span>
+          {#if code}
+            <span
+              class="font-telemetry rounded-xs border border-[var(--lmg-border)] bg-[var(--lmg-surface-muted)] px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-[var(--lmg-ink-muted)]"
+            >
+              {code}
+            </span>
+          {/if}
           <span class="text-sm font-semibold text-[var(--lmg-ink)]">
             {title}
           </span>
         </span>
         {#if subtitle}
-          <span class="font-telemetry mt-0.5 block break-all text-xs text-[var(--lmg-ink-muted)]">
+          <span
+            class="mt-0.5 block break-all text-xs text-[var(--lmg-ink-muted)] {subtitleMono
+              ? 'font-telemetry'
+              : ''}"
+          >
             {subtitle}
           </span>
         {/if}
@@ -65,7 +73,7 @@
           </span>
         {/if}
         {#if subMetric}
-          <span class="font-telemetry block text-[11px] text-[var(--lmg-ink-muted)]">
+          <span class="font-telemetry block text-xs text-[var(--lmg-ink-muted)]">
             {subMetric}
           </span>
         {/if}
@@ -75,7 +83,7 @@
 
   {#if warning}
     <p
-      class="mt-1.5 ml-9 rounded-xs border-l-3 border-l-[#E53935] bg-[var(--lmg-red-surface)] px-3 py-2 text-xs text-[var(--lmg-ink)]"
+      class="mt-1.5 ml-9 rounded-xs border-l-3 border-l-amber-500 bg-amber-100/70 px-3 py-2 text-xs text-[var(--lmg-ink)] dark:bg-amber-950/45"
     >
       {warning}
     </p>

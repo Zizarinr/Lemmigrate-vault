@@ -264,3 +264,13 @@ export interface ProgressEvent {
 export type WizardMode = "backup" | "restore" | "lan";
 export type LanRole = "send" | "receive";
 export type WizardStep = "welcome" | "setup" | "progress" | "summary";
+
+export type TerminalLogKind = "cmd" | "info" | "ok" | "warn" | "err";
+
+export interface TerminalLogEntry {
+  timestamp_ms: number;
+  kind: TerminalLogKind;
+  message: string;
+}
+
+export type FontScale = "normal" | "large";
