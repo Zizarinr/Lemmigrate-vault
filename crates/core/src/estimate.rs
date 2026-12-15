@@ -137,7 +137,7 @@ pub fn estimate_named_folder_with_cancel(
     cancel.check()?;
     let name = display_name.to_string();
 
-    if !fs::metadata(path).is_ok_and(|meta| meta.is_dir()) {
+    if !crate::known_folders::is_healthy_existing_dir(path) {
         return Ok(FolderEstimate {
             name,
             path: path.to_path_buf(),

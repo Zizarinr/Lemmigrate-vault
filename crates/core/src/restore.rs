@@ -1291,4 +1291,33 @@ mod tests {
             "abc"
         );
     }
+
+    #[test]
+    fn redirects_orphaned_onedrive_shell_folder_to_local_user_folder() {
+        let (_home, archive) = captured_archive();
+        let target = tempfile::tempdir().unwrap();
+
+        // Simulate an orphaned OneDrive KFM registry target (`%OneDrive%\Documents`
+        // or rootless `\Documents`) while `<home>\Documents` is healthy.
+        let mut opts = options(&archive, target.path());
+        opts.selection = Selection::none();
+        opts.folder_targets.insert(
+            "Documents".to_string(),
+            PathBuf::from(r"%OneDrive%\Documents"),
+        );
+
+        let prepared = prepare(&opts).unwrap();
+        assert_eq!(prepared.plan().redirected_folders.len(), 1);
+        assert_eq!(
+            prepared.plan().redirected_folders[0].fallback_target,
+            target.path().join("Documents")
+        );
+
+        let report = prepared.apply(&opts, &FakeRunner::new()).unwrap();
+        assert_eq!(report.files_written, 2);
+        assert_eq!(
+            fs::read_to_string(target.path().join("Documents/notes.txt")).unwrap(),
+            "abc"
+        );
+    }
 }

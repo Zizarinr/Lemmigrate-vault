@@ -1,27 +1,33 @@
-//! Windows Shell Known Folder resolution and broken-junction detection.
+//! Windows Shell Known Folder resolution and broken-junction / broken-`OneDrive` detection.
 //!
 //! On real-world Windows 10 and Windows 11 laptops, the six standard user
 //! folders (`Documents`, `Desktop`, `Pictures`, `Music`, `Videos`, `Downloads`)
 //! frequently do **not** live at `%USERPROFILE%\<Name>`:
 //!
 //! 1. **`OneDrive` Known Folder Move (KFM) & Localization**: Windows redirects
-//!    `Documents` and `Pictures` to paths such as
-//!    `C:\Users\ASUS\OneDrive\Dokumen` or `C:\Users\ASUS\OneDrive\Gambar`.
-//! 2. **Secondary Drive Relocation**: Users move heavy folders like `Videos` or
-//!    `Downloads` via *Explorer -> Properties -> Location* onto a second drive
-//!    (e.g. `E:\Videos`).
-//! 3. **Dangling NTFS Junctions / Missing Drives**: If a secondary partition's
-//!    drive letter changes (e.g. `D:` becomes `E:`), `%USERPROFILE%\Videos` or
-//!    the Shell Folder entry can point to a missing target, where
-//!    `fs::create_dir_all` appears to succeed on the dangling reparse point
-//!    while `fs::copy` fails with `ERROR_FILE_NOT_FOUND (os error 2)`.
+//!    `Documents`, `Pictures`, and `Videos` to paths such as
+//!    `C:\Users\ASUS\OneDrive\Dokumen`, `%OneDrive%\Pictures`, or
+//!    `%OneDriveConsumer%\Gambar`.
+//! 2. **Orphaned / Unlinked `OneDrive` Folders**: When a user unlinks or
+//!    uninstalls `OneDrive` without disabling folder backup first, two failures
+//!    commonly appear:
+//!    - `User Shell Folders` can be left with truncated rootless paths such as
+//!      `\Pictures` or `/Videos` (missing the `%OneDrive%` parent) or unexpanded
+//!      `%OneDrive%\Pictures` tokens.
+//!    - The `C:\Users\<User>\OneDrive` directory itself can remain on disk as an
+//!      inaccessible Cloud Sync Root (`fs::metadata` reports `is_dir() == true`,
+//!      while opening/listing it via `fs::read_dir` fails because the cloud file
+//!      provider is not running).
+//! 3. **Secondary Drive Relocation & Dangling NTFS Junctions**: Users move heavy
+//!    folders like `Videos` onto `E:\Videos`; if a drive letter changes or goes
+//!    offline, `%USERPROFILE%\Videos` becomes a dangling reparse point.
 //!
-//! This module resolves the actual Shell Folder locations from
-//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders`
-//! in a single `reg query` call via [`CommandRunner`], maps relocated paths back
-//! to canonical archive folder names (`Documents`, `Pictures`, etc.), and
-//! detects broken junctions or missing drive roots before restore attempts to
-//! write into them.
+//! This module resolves valid Shell Folder locations from
+//! `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders`,
+//! expands `%USERPROFILE%` and `%OneDrive*` variables safely, discards mutilated
+//! rootless registry entries (`\Pictures`, `/Videos`), and verifies directory
+//! traversability (`fs::read_dir`) so broken `OneDrive` roots are bypassed
+//! automatically on both backup and restore.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -36,7 +42,7 @@ pub const USER_SHELL_FOLDERS_KEY: &str =
     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
 
 /// Safe rescue folder name created under `%USERPROFILE%` when a target Known
-/// Folder points to a missing drive or broken NTFS junction.
+/// Folder points to a missing drive, broken NTFS junction, or locked `OneDrive` root.
 pub const RESCUE_DIR_NAME: &str = "Lemmigrate-Restored";
 
 /// Priority-ordered registry value names for each canonical folder in
@@ -90,9 +96,9 @@ impl KnownFolders {
     }
 
     /// Queries `User Shell Folders` via `runner`, falling back per-folder to
-    /// `<home>\<Name>` whenever the registry query fails, omits a key, or
-    /// points to a broken/non-existent location on **source** discovery when
-    /// `<home>\<Name>` is healthier.
+    /// `<home>\<Name>` (or `<home>\OneDrive\<Name>` if healthy) whenever the
+    /// registry entry is missing, truncated (e.g. `\Pictures`), or points to an
+    /// inaccessible `OneDrive` / broken junction directory.
     #[must_use]
     pub fn resolve_for_source(home: &Path, runner: &dyn CommandRunner) -> Self {
         let parsed = query_shell_folder_map(home, runner);
@@ -100,11 +106,13 @@ impl KnownFolders {
 
         for &name in &DEFAULT_USER_DIRS {
             let default_path = home.join(name);
+            let onedrive_fallback = home.join("OneDrive").join(name);
+
             let chosen = match parsed.get(name) {
                 Some(shell_path) if is_healthy_existing_dir(shell_path) => shell_path.clone(),
-                Some(_broken_shell) if is_healthy_existing_dir(&default_path) => default_path,
-                Some(shell_path) => shell_path.clone(),
-                None => default_path,
+                _ if is_healthy_existing_dir(&default_path) => default_path,
+                _ if is_healthy_existing_dir(&onedrive_fallback) => onedrive_fallback,
+                _ => default_path,
             };
             by_canonical.insert(name.to_string(), chosen);
         }
@@ -115,6 +123,9 @@ impl KnownFolders {
     /// Queries `User Shell Folders` via `runner` to determine where each
     /// canonical folder (`Documents`, `Pictures`, `Videos`, etc.) should be
     /// restored on a **target** Windows machine.
+    ///
+    /// Corrupted rootless entries (such as `\Pictures` or `/Videos`) are
+    /// discarded automatically during parsing so `<home>\<Name>` is used instead.
     #[must_use]
     pub fn resolve_for_target(
         home: &Path,
@@ -157,20 +168,24 @@ impl KnownFolders {
     }
 }
 
-/// Checks whether `target_dir` can actually hold restored files, or fails due to
-/// a missing drive root (e.g. unmounted `D:\`) or a dangling NTFS junction /
-/// broken reparse point (e.g. `C:\Users\ASUS\Videos` -> deleted `D:\Videos`).
-///
-/// Returns `Ok(())` when `target_dir` is either an existing healthy directory
-/// or a normal non-existent subdirectory on a mounted drive without broken
-/// reparse ancestors; otherwise returns `Err(reason)` explaining why it cannot
-/// be used directly.
+/// Checks whether `target_dir` can actually hold restored files, or fails due to:
+/// - a truncated/rootless path (`\Pictures`, `/Videos`) or unexpanded `%VAR%` token,
+/// - a missing drive root (e.g. unmounted `D:\`),
+/// - a dangling NTFS junction / broken symlink, or
+/// - an orphaned / inaccessible `OneDrive` Cloud Sync Root that cannot be listed.
 ///
 /// # Errors
 ///
-/// Returns a human-readable diagnostic string when `target_dir` resides on a
-/// missing drive root or traverses a broken reparse point / file collision.
+/// Returns a human-readable diagnostic string when `target_dir` cannot be safely
+/// opened or created on this machine.
 pub fn check_target_directory_health(target_dir: &Path) -> std::result::Result<(), String> {
+    if !target_dir.is_absolute() || has_unexpanded_env_token(target_dir) {
+        return Err(format!(
+            "`{}` is an incomplete or unexpanded shell folder path",
+            target_dir.display()
+        ));
+    }
+
     // 1. If the path starts with a drive/UNC prefix (`D:\...`), verify the root exists.
     let mut prefix_probe = PathBuf::new();
     let mut saw_prefix = false;
@@ -193,12 +208,15 @@ pub fn check_target_directory_health(target_dir: &Path) -> std::result::Result<(
         ));
     }
 
-    // 2. Walk every prefix of `target_dir` to detect dangling junctions / symlinks
-    // or regular files blocking directory creation.
+    // 2. Walk every prefix of `target_dir` to detect dangling junctions, file
+    // collisions, or inaccessible `OneDrive` sync roots.
     let mut current = PathBuf::new();
+    let mut deepest_existing_dir: Option<PathBuf> = None;
+
     for comp in target_dir.components() {
         current.push(comp.as_os_str());
         if matches!(comp, Component::Prefix(_) | Component::RootDir) {
+            deepest_existing_dir = Some(current.clone());
             continue;
         }
 
@@ -211,10 +229,18 @@ pub fn check_target_directory_health(target_dir: &Path) -> std::result::Result<(
                             current.display()
                         ));
                     }
+                    let comp_str = comp.as_os_str().to_string_lossy();
+                    if is_onedrive_component(&comp_str)
+                        && let Err(err) = fs::read_dir(&current)
+                    {
+                        return Err(format!(
+                            "OneDrive folder `{}` is locked or inactive ({err})",
+                            current.display()
+                        ));
+                    }
+                    deepest_existing_dir = Some(current.clone());
                 }
                 Err(err) => {
-                    // `symlink_metadata` succeeded while `metadata` failed:
-                    // textbook signature of a dangling NTFS junction or broken symlink!
                     let kind = if sym_meta.file_type().is_symlink() {
                         "broken symbolic link"
                     } else {
@@ -224,7 +250,6 @@ pub fn check_target_directory_health(target_dir: &Path) -> std::result::Result<(
                 }
             },
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                // Normal non-existent leaf directory; `create_dir_all` can create it cleanly.
                 break;
             }
             Err(err) => {
@@ -233,11 +258,41 @@ pub fn check_target_directory_health(target_dir: &Path) -> std::result::Result<(
         }
     }
 
+    // 3. Verify the deepest existing directory ancestor can actually be opened
+    // (skipping `X:\Users` itself, which on some enterprise hosts grants
+    // traverse without directory-listing rights).
+    if let Some(deepest) = deepest_existing_dir
+        && !is_system_users_container(&deepest)
+        && let Err(err) = fs::read_dir(&deepest)
+    {
+        return Err(format!(
+            "folder `{}` cannot be opened ({err})",
+            deepest.display()
+        ));
+    }
+
     Ok(())
 }
 
-fn is_healthy_existing_dir(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_dir())
+/// Returns `true` only when `path` is an existing directory whose entries can
+/// actually be opened/listed (rejecting dangling junctions and dead `OneDrive`
+/// Cloud Filter roots).
+#[must_use]
+pub fn is_healthy_existing_dir(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_dir()) && fs::read_dir(path).is_ok()
+}
+
+fn is_onedrive_component(name: &str) -> bool {
+    name.len() >= 8 && name[..8].eq_ignore_ascii_case("onedrive")
+}
+
+fn is_system_users_container(path: &Path) -> bool {
+    let comps: Vec<Component<'_>> = path.components().collect();
+    matches!(
+        comps.as_slice(),
+        [Component::Prefix(_), Component::RootDir, Component::Normal(leaf)]
+            if leaf.to_string_lossy().eq_ignore_ascii_case("users")
+    )
 }
 
 fn query_shell_folder_map(home: &Path, runner: &dyn CommandRunner) -> BTreeMap<String, PathBuf> {
@@ -257,9 +312,22 @@ fn query_shell_folder_map(home: &Path, runner: &dyn CommandRunner) -> BTreeMap<S
 }
 
 /// Parses `reg query "HKCU\...\User Shell Folders"` stdout into canonical folder
-/// paths, expanding `%USERPROFILE%` against `home`.
+/// paths, expanding `%USERPROFILE%` and `%OneDrive*` variables while discarding
+/// corrupted rootless paths (such as `\Pictures` or `/Videos`).
 #[must_use]
 pub fn parse_user_shell_folders(stdout: &str, home: &Path) -> BTreeMap<String, PathBuf> {
+    parse_user_shell_folders_with_env(stdout, home, &|var| {
+        std::env::var_os(var)
+            .filter(|val| !val.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+fn parse_user_shell_folders_with_env(
+    stdout: &str,
+    home: &Path,
+    lookup_env: &dyn Fn(&str) -> Option<PathBuf>,
+) -> BTreeMap<String, PathBuf> {
     let mut raw_entries: BTreeMap<String, String> = BTreeMap::new();
 
     for line in stdout.lines() {
@@ -279,8 +347,10 @@ pub fn parse_user_shell_folders(stdout: &str, home: &Path) -> BTreeMap<String, P
     let mut resolved = BTreeMap::new();
     for &(canonical, candidates) in &SHELL_KEYS {
         for &reg_name in candidates {
-            if let Some(raw_path) = raw_entries.get(&reg_name.to_ascii_lowercase()) {
-                resolved.insert(canonical.to_string(), expand_shell_path(raw_path, home));
+            if let Some(raw_path) = raw_entries.get(&reg_name.to_ascii_lowercase())
+                && let Some(valid_path) = expand_and_validate_shell_path(raw_path, home, lookup_env)
+            {
+                resolved.insert(canonical.to_string(), valid_path);
                 break;
             }
         }
@@ -289,22 +359,104 @@ pub fn parse_user_shell_folders(stdout: &str, home: &Path) -> BTreeMap<String, P
     resolved
 }
 
-/// Expands `%USERPROFILE%` (case-insensitively) at the start of a Windows
-/// `REG_EXPAND_SZ` path using `home`.
+/// Expands `%USERPROFILE%` (or process environment variables such as
+/// `%OneDrive%`) at the start of a Windows `REG_EXPAND_SZ` path using `home`.
 #[must_use]
 pub fn expand_shell_path(raw: &str, home: &Path) -> PathBuf {
-    const TOKEN: &str = "%userprofile%";
-    let trimmed = raw.trim().trim_matches('"');
+    expand_shell_path_with_env(raw, home, &|var| {
+        std::env::var_os(var)
+            .filter(|val| !val.is_empty())
+            .map(PathBuf::from)
+    })
+}
 
-    if trimmed.len() >= TOKEN.len() && trimmed[..TOKEN.len()].eq_ignore_ascii_case(TOKEN) {
-        let suffix = trimmed[TOKEN.len()..].trim_start_matches(['\\', '/']);
-        if suffix.is_empty() {
-            return home.to_path_buf();
+fn expand_shell_path_with_env(
+    raw: &str,
+    home: &Path,
+    lookup_env: &dyn Fn(&str) -> Option<PathBuf>,
+) -> PathBuf {
+    let trimmed = raw.trim().trim_matches('"');
+    if let Some(rest) = trimmed.strip_prefix('%')
+        && let Some(end_idx) = rest.find('%')
+        && end_idx > 0
+    {
+        let var_name = &rest[..end_idx];
+        let suffix = rest[end_idx + 1..].trim_start_matches(['\\', '/']);
+        let resolved_base = if var_name.eq_ignore_ascii_case("userprofile") {
+            Some(home.to_path_buf())
+        } else {
+            lookup_env(var_name)
+        };
+
+        if let Some(base) = resolved_base {
+            return if suffix.is_empty() {
+                base
+            } else {
+                base.join(suffix)
+            };
         }
-        return home.join(suffix);
     }
 
     PathBuf::from(trimmed)
+}
+
+fn expand_and_validate_shell_path(
+    raw: &str,
+    home: &Path,
+    lookup_env: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let expanded = expand_shell_path_with_env(raw, home, lookup_env);
+    if is_usable_shell_path(&expanded, home) {
+        Some(expanded)
+    } else {
+        None
+    }
+}
+
+/// Rejects empty strings, unexpanded `%VAR%` placeholders, relative paths, and
+/// truncated drive-less paths like `\Pictures` or `/Videos` when `home` carries
+/// a Windows drive/UNC prefix.
+fn is_usable_shell_path(candidate: &Path, home: &Path) -> bool {
+    if candidate.as_os_str().is_empty() || has_unexpanded_env_token(candidate) {
+        return false;
+    }
+
+    let home_has_drive = has_windows_drive_or_unc(home);
+    if home_has_drive {
+        return has_windows_drive_or_unc(candidate);
+    }
+
+    candidate.is_absolute()
+}
+
+fn has_windows_drive_or_unc(path: &Path) -> bool {
+    if matches!(path.components().next(), Some(Component::Prefix(_))) {
+        return true;
+    }
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/'))
+        || text.starts_with(r"\\")
+}
+
+fn has_unexpanded_env_token(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let mut rest = text.as_ref();
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            return false;
+        };
+        let token = &after[..end];
+        if !token.is_empty() && !token.contains(['\\', '/', ' ']) {
+            return true;
+        }
+        rest = &after[end + 1..];
+    }
+    false
 }
 
 fn normalize_for_cmp(path: &Path) -> String {
@@ -359,10 +511,73 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User 
     }
 
     #[test]
-    fn target_health_check_rejects_unmounted_drives_and_file_collisions() {
+    fn parse_discards_orphaned_onedrive_rootless_and_unexpanded_paths() {
+        let corrupted_stdout = "\r\n\
+HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders\r\n\
+    {0DDD015D-B06C-45D5-8C4C-F59713854639}    REG_EXPAND_SZ    /Pictures\r\n\
+    My Pictures    REG_EXPAND_SZ    \\Pictures\r\n\
+    {35286A68-3C57-41A1-BBB1-0EAE73D76C95}    REG_EXPAND_SZ    \\Videos\r\n\
+    My Video    REG_EXPAND_SZ    %OneDrive%\\Videos\r\n\
+    Personal    REG_EXPAND_SZ    %USERPROFILE%\\Documents\r\n";
+
+        let home = Path::new(r"C:\Users\ASUS");
+        // Simulate unlinked/uninstalled OneDrive where `%OneDrive%` is absent.
+        let map = parse_user_shell_folders_with_env(corrupted_stdout, home, &|_| None);
+
+        assert!(
+            !map.contains_key("Pictures"),
+            "rootless /Pictures and \\Pictures must be discarded"
+        );
+        assert!(
+            !map.contains_key("Videos"),
+            "rootless \\Videos and unexpanded %OneDrive%\\Videos must be discarded"
+        );
+        assert_eq!(
+            map.get("Documents").unwrap(),
+            Path::new(r"C:\Users\ASUS\Documents")
+        );
+    }
+
+    #[test]
+    fn parse_expands_active_onedrive_environment_variable_when_present() {
+        let onedrive_stdout = "\r\n\
+HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders\r\n\
+    {0DDD015D-B06C-45D5-8C4C-F59713854639}    REG_EXPAND_SZ    %OneDriveConsumer%\\Pictures\r\n";
+
+        let home = Path::new(r"C:\Users\ASUS");
+        let map = parse_user_shell_folders_with_env(onedrive_stdout, home, &|var| {
+            if var.eq_ignore_ascii_case("OneDriveConsumer") {
+                Some(PathBuf::from(r"C:\Users\ASUS\OneDrive"))
+            } else {
+                None
+            }
+        });
+
+        assert_eq!(
+            map.get("Pictures").unwrap(),
+            Path::new(r"C:\Users\ASUS\OneDrive\Pictures")
+        );
+    }
+
+    #[test]
+    fn target_health_check_rejects_rootless_unexpanded_and_file_collisions() {
         let dir = tempfile::tempdir().unwrap();
         let healthy = dir.path().join("Videos/Subfolder");
         assert!(check_target_directory_health(&healthy).is_ok());
+
+        let rootless = check_target_directory_health(Path::new("Pictures")).unwrap_err();
+        assert!(rootless.contains("incomplete"), "got: {rootless}");
+
+        #[cfg(windows)]
+        {
+            let slash_only = check_target_directory_health(Path::new(r"\Pictures")).unwrap_err();
+            assert!(slash_only.contains("incomplete"), "got: {slash_only}");
+        }
+
+        let unexpanded =
+            check_target_directory_health(&dir.path().join("%OneDrive%").join("Videos"))
+                .unwrap_err();
+        assert!(unexpanded.contains("unexpanded"), "got: {unexpanded}");
 
         let file_blocker = dir.path().join("Videos");
         fs::write(&file_blocker, b"not a folder").unwrap();
