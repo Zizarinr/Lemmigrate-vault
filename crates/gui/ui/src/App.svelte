@@ -345,6 +345,8 @@
     <TerminalDrawer
       {copy}
       entries={terminalStore.entries}
+      height={terminalStore.height}
+      onResize={(nextHeight, persist) => terminalStore.setHeight(nextHeight, persist)}
       onClear={() => terminalStore.clear()}
       onHide={() => terminalStore.setVisible(false)}
     />

@@ -1,336 +1,227 @@
+<p align="center"><img src="logos/logo.svg" alt="Lemmigrate" width="132"></p>
+
+<h1 align="center">Lemmigrate</h1>
+
+<p align="center"><b>Your Windows PC, moved cleanly to the next one.</b><br>An open-source Migration Assistant for Windows built in Rust: apps, Wi-Fi, wallpaper and personal folders — native, tiny (&lt; 13 MB) and verified.</p>
+
 <p align="center">
-  <img src="logos/lemmigrate light.png" alt="Lemmigrate — Windows Migration Assistant" width="320" />
+  <a href="https://github.com/Zizarinr/Lemmigrate-vault/releases"><img src="https://img.shields.io/github/v/release/Zizarinr/Lemmigrate-vault?include_prereleases&style=for-the-badge&logo=github&label=release&color=4FA860" alt="Latest release"></a>
+  <a href="https://github.com/Zizarinr/Lemmigrate-vault/releases"><img src="https://img.shields.io/github/downloads/Zizarinr/Lemmigrate-vault/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Zizarinr/Lemmigrate-vault/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zizarinr/Lemmigrate-vault/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Build"></a>
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D4?style=flat-square" alt="Windows 10 | 11 x64">
+  <img src="https://img.shields.io/badge/made%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/Tauri%20v2-%3C%2013%20MB%20%C2%B7%20no%20Electron-4FA860?style=flat-square" alt="Tauri v2, under 13 MB, no Electron">
+  <img src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-555?style=flat-square" alt="License">
+  <a href="https://github.com/Zizarinr/Lemmigrate-vault/stargazers"><img src="https://img.shields.io/github/stars/Zizarinr/Lemmigrate-vault?style=flat-square&logo=github&color=E3B341" alt="Stars"></a>
 </p>
 
-# Lemmigrate
+<p align="center">
+  <a href="https://github.com/Zizarinr/Lemmigrate-vault/releases"><b>⬇ Download Lemmigrate</b></a> ·
+  <a href="#install">Install</a> ·
+  <a href="#user-guide">User guide</a> ·
+  <a href="#what-gets-migrated">What's inside</a> ·
+  <a href="#command-line">CLI</a> ·
+  <a href="#for-developers">For developers</a>
+</p>
 
-An open-source, accessible **Migration Assistant for Windows**: capture your
-installed apps, saved Wi-Fi profiles, desktop wallpaper, and standard user
-folders into a single `.lmg` archive — or stream directly between two Windows
-PCs over local Wi-Fi/Ethernet without a USB drive — with SHA-256 verification
-and optional single-prompt UAC elevation.
+<p align="center">English | <a href="README.id.md">Bahasa Indonesia</a></p>
 
-Written in Rust with a lightweight **Tauri v2 + Svelte 5** Swiss Operational
-desktop wizard (bilingual `ID` / `EN`, WCAG 2.1 AA, Light & Dark modes).
+![Lemmigrate Mode Selection Dashboard](logos/captures/01-welcome-modes.png)
 
-> **Status: v0.3 development (CLI + Desktop GUI + Direct LAN/Wi-Fi Transfer).**
-> Both the CLI (`lemmigrate`) and the accessible Tauri v2 + Svelte 5 Migration
-> Assistant desktop wizard (`lemmigrate-gui`) support `.lmg` file migration and
-> USB-free direct PC-to-PC transfer over local Wi-Fi/Ethernet (mDNS + 6-digit
-> SPAKE2 PIN + ChaCha20-Poly1305 + byte-offset auto-resume). Run the automated
-> [Windows Sandbox verification harness](sandbox/README.md) to validate
-> clean-machine restores. Treat `.lmg` archives as a migration convenience,
-> **not** as your only backup.
+> [!WARNING]
+> **Read this first.**
+> - **Unsigned community binary:** Until open-source Authenticode signing is enrolled (see [packaging/SIGNING.md](packaging/SIGNING.md)), Windows SmartScreen may show an *Unrecognized app* prompt on first run (**More info → Run anyway**). Verify installer checksums against `SHA256SUMS.txt` attached to every release.
+> - **Wi-Fi passwords inside `.lmg` files:** Exporting saved Wi-Fi networks (`netsh wlan export profile key=clear`) stores wireless keys in plaintext inside your `.lmg` archive so your new laptop reconnects automatically. Keep `.lmg` files private, or untick **Saved Wi-Fi Networks** when creating a shared backup.
+> - **Download only from [GitHub Releases](https://github.com/Zizarinr/Lemmigrate-vault/releases).** Treat `.lmg` archives as a migration convenience, not your sole long-term backup.
 
----
+## Why Lemmigrate
 
-## What it migrates
+<table>
+<tr>
+<td width="33%" valign="top">🪶 <b>Tiny (&lt; 13 MB)</b><br>Native Rust core + Tauri v2 using Windows' built-in <code>WebView2</code>. No Electron, no .NET runtime bloat, and zero flashing background <code>cmd</code> windows.</td>
+<td width="33%" valign="top">🛡️ <b>Verify First</b><br>Every file is SHA-256 hashed on capture and re-checked before restore writes a single byte. Existing files on your new PC are kept safe by default.</td>
+<td width="33%" valign="top">📡 <b>USB-Free Wi-Fi / LAN</b><br>Stream directly between two PCs on the same Wi-Fi, mobile hotspot or Ethernet cable — encrypted end-to-end with a 6-digit PIN (<code>SPAKE2</code> + <code>ChaCha20-Poly1305</code>) and auto-resume.</td>
+</tr>
+<tr>
+<td width="33%" valign="top">🧭 <b>Smart Folder Rescue</b><br>Detects relocated Windows Shell folders (<code>OneDrive</code>, secondary drives like <code>E:\Videos</code>) and automatically rescues files away from broken NTFS junctions or unlinked <code>OneDrive</code> roots.</td>
+<td width="33%" valign="top">♿ <b>Accessible &amp; Transparent</b><br>Plain-language UI (<b>English</b> &amp; <b>Bahasa Indonesia</b>), Light/Dark/Auto themes, 112.5% Large Text scaling, keyboard navigation, and a drag-resizable <b><code>&gt;_</code> Live Command Log</b>.</td>
+<td width="33%" valign="top">🦀 <b>Safe Modular Rust</b><br><code>#![forbid(unsafe_code)]</code> across the entire workspace, plug-and-play system modules, and identical engine behavior across GUI and CLI.</td>
+</tr>
+</table>
 
-| Category | Captured via | Restored via |
+## User guide
+
+Lemmigrate walks you through 4 clear steps (**1. Mode → 2. Select Data → 3. Transfer → 4. Done**) in two ways: **via a `.lmg` backup file** (USB / external drive) or **directly over Wi-Fi / LAN**.
+
+### 1. Display, accessibility & resizable live terminal
+
+Click **⚙ Display** in the top-right corner at any time to switch between **English** and **Indonesia**, **Light / Dark / Auto** themes, **Normal / Large** text size, or toggle the **`>_` Live Command Log**. Drag the green top bar of the terminal drawer up or down (or press `↑` / `↓` when focused) to resize it fluidly.
+
+![Accessibility & Display menu with the resizable Live Command Log](logos/captures/02-accessibility-and-terminal.png)
+
+### 2. Migrate using a `.lmg` backup file (USB / External Drive)
+
+| Step A — Select folders & create `.lmg` (Old PC) | Step B — Pack & compress `.lmg` (Old PC) |
+|---|---|
+| ![Selecting personal folders and .lmg save location](logos/captures/03-backup-select-folders.png) | ![Live progress bar while packing a .lmg backup](logos/captures/04-backup-packing-progress.png) |
+
+1. **On your old PC:** click **Back Up This PC**. Lemmigrate automatically sizes your `Documents`, `Desktop`, `Pictures`, `Music`, `Videos`, and `Downloads` folders (including `OneDrive` locations), plus installed `winget` apps, saved Wi-Fi networks, and your desktop wallpaper. Pick where to save your `.lmg` file and press **Create Backup →**.
+2. **On your new PC:** copy the `.lmg` file over via USB drive and click **Restore to This PC**.
+
+| Step C — Check integrity first (New PC) | Step D — Verified summary & full restore (New PC) |
+|---|---|
+| ![Restore setup with Check File Integrity Only enabled](logos/captures/05-restore-safety-options.png) | ![Check Passed summary ready to start full restore](logos/captures/06-restore-integrity-verified.png) |
+
+3. Leave **Check File Integrity Only (Simulation)** ticked first and press **Check Integrity Only →** to verify that every file survived the USB transfer without modifying your new PC.
+4. Once **Check Passed — All Files Intact** appears, press **Start Full Restore Now →**. Existing files with matching names are preserved unless you explicitly tick **Replace existing files** (which asks for confirmation before running).
+
+### 3. Direct Wi-Fi / LAN transfer (both PCs on, no USB drive)
+
+Connect both PCs to the same Wi-Fi router, phone hotspot, or LAN switch, then choose **Direct Wi-Fi / LAN Transfer** on both machines:
+
+| On the Old PC — Send & show 6-digit PIN | On the New PC — Scan network & enter PIN |
+|---|---|
+| ![Direct Wi-Fi/LAN Sender role on Old PC](logos/captures/07-direct-lan-sender.png) | ![Direct Wi-Fi/LAN Receiver role on New PC](logos/captures/08-direct-lan-receiver.png) |
+
+1. **Old PC (`Send from Old PC`):** choose **Select Data Live** (no spare USB needed) or **Send Existing `.lmg` File**, then press **Show PIN →**. A 6-digit pairing PIN and fallback local IP address appear on screen.
+2. **New PC (`Receive on New PC`):** press **Scan Network** to auto-discover the sender via mDNS (or type the shown `IP:PORT` if guest/campus Wi-Fi blocks multicast), enter the **6-Digit PIN Code**, and press **Connect & Receive →**.
+3. If Wi-Fi drops mid-transfer, reconnecting automatically resumes from the exact `.part` byte offset without starting over. Once verified, click **Restore This Backup Now →**.
+
+## Install
+
+1. Download the Windows installer (`.msi` or `-setup.exe`) from [GitHub Releases](https://github.com/Zizarinr/Lemmigrate-vault/releases) (Windows 10 / 11, x64).
+2. Run the installer and launch **Lemmigrate** from the Start Menu.
+3. **Optional — Run as Admin:** Restoring personal files and desktop wallpaper works as a **Standard User**. When restoring **Applications (`winget`)** or system-wide **Wi-Fi profiles**, click **Run as Admin** in the top bar so Windows asks for UAC permission **once up front** instead of prompting on every installer.
+
+**Hardware-aware by design:** On desktop PCs without a wireless card, or stripped Windows editions without `winget`, Lemmigrate detects the missing capability at startup (`No winget` / `No Wi-Fi` in the readiness bar) and cleanly disables those checkboxes instead of failing mid-restore.
+
+## Remove
+
+- Open **Windows Settings → Apps → Installed apps → Lemmigrate → Uninstall**.
+- Lemmigrate runs zero background services, scheduled tasks, or shell hooks — uninstalling removes the ~12 MB app cleanly while leaving all your restored personal files, wallpaper, Wi-Fi networks, and `winget` apps untouched.
+
+## What gets migrated
+
+| Component | What you get | How it works in Windows |
 |---|---|---|
-| **Installed apps** | `winget export` | `winget import` |
-| **Wi-Fi profiles** | `netsh wlan export profile key=clear` | `netsh wlan add profile` (`user=all`, falling back to `user=current`) |
-| **Desktop wallpaper** | `HKCU\Control Panel\Desktop` (`WallPaper`, `WallpaperStyle`, `TileWallpaper`) | registry + Win32 `SystemParametersInfoW` (`SPI_SETDESKWALLPAPER`) live apply |
-| **User folders** | streamed straight from disk (default: `Documents`, `Desktop`, `Pictures`, `Music`, `Videos`, `Downloads`) | copied to the destination |
+| **Personal Folders** | `Documents`, `Desktop`, `Pictures`, `Music`, `Videos`, `Downloads`, plus any custom folders (`+ Add Folder`) | Queries `HKCU\...\Explorer\User Shell Folders` to follow `OneDrive` or secondary-drive relocations (`E:\Videos`). Locked files (such as a running Outlook `.ost`) are logged and skipped non-fatally. If a target folder on the new PC is a broken NTFS junction or locked `OneDrive` sync root, files are automatically rescued to `%USERPROFILE%\Lemmigrate-Restored\<Folder>`. |
+| **Installed Apps** | Reinstalls your catalogue of apps on the new PC (`apps/winget.json`) | Runs `winget export` on capture and `winget import --accept-package-agreements --accept-source-agreements` on restore. Records package IDs rather than copying raw `Program Files` binaries. |
+| **Wi-Fi Networks** | Saved wireless SSIDs and credentials (`settings/wifi/*.xml`) | Exports via `netsh wlan export profile key=clear` and imports via `netsh wlan add profile` (`user=all` when elevated, automatically falling back to `user=current` for standard users). Skipped cleanly on Ethernet-only desktops. |
+| **Desktop Wallpaper** | Active wallpaper image + fit/tile style (`settings/wallpaper.*` + `wallpaper_style.json`) | Reads `HKCU\Control Panel\Desktop` (`WallPaper`, `WallpaperStyle`, `TileWallpaper`), copies the image into `Pictures\Lemmigrate\`, restores style keys, and invokes Win32 `SystemParametersInfoW(SPI_SETDESKWALLPAPER)` so the desktop background updates live immediately. |
 
-Everything lands in one `.lmg` file with a leading `manifest.json` recording a
-SHA-256 digest for every entry, so restore refuses to touch a corrupted archive.
+### What it does *not* do
 
-## What it does *not* do
+- Copy installed `.exe` programs or proprietary app licenses outside the `winget` catalogue.
+- Migrate browser cookies/sessions, Windows Credential Manager secrets, Outlook `.pst`/`.ost` mail stores, or arbitrary registry keys beyond wallpaper settings.
+- Migrate across different Active Directory domains or non-Windows operating systems.
 
-- Move installed programs themselves. It records *which* apps you had and asks
-  `winget` to reinstall them. Apps outside the `winget` catalogue, and their
-  licences and app-specific settings, are not covered.
-- Migrate browser profiles, Outlook `.pst`/`.ost` state, saved Windows
-  credentials, or the registry beyond the desktop wallpaper.
-- Work across user accounts or Active Directory domains. Capture and restore
-  assume one user profile.
-- Run on anything other than Windows.
+## Archive format (`.lmg`)
 
----
-
-## Requirements
-
-- Windows 10 or 11
-- [`winget`](https://aka.ms/getwinget) (App Installer) — optional; without it
-  the app list is skipped rather than failing
-- Rust 1.85+ to build from source
-
-## Build
-
-### CLI (`lemmigrate.exe`)
+A `.lmg` file is a standard `zstd`-compressed tarball (`.tar.zst`) with `manifest.json` always placed first so `inspect` reads archive summaries in milliseconds without extracting user payloads. Even Windows' built-in `tar.exe` can inspect or unpack it directly:
 
 ```powershell
-cargo build -p lemmigrate-cli --release
+tar -tf Lemmigrate-Backup.lmg            # list contents
+tar -xf Lemmigrate-Backup.lmg -C .\out   # extract manually
 ```
 
-The CLI binary lands at `target\release\lemmigrate.exe`.
+```text
+Lemmigrate-Backup.lmg
+├── manifest.json                 schema version, OS build + SHA-256 of every entry (always first)
+├── apps/
+│   └── winget.json               exported winget package manifest
+├── files/
+│   ├── Documents/...             canonical folder trees mapped cleanly across PCs
+│   ├── Desktop/...
+│   └── Pictures/...
+└── settings/
+    ├── wallpaper.jpg             captured desktop background image
+    ├── wallpaper_style.json      WallpaperStyle & TileWallpaper registry values
+    └── wifi/*.xml                exported WLAN profile XMLs
+```
 
-### Desktop GUI Wizard (`lemmigrate-gui.exe`)
+## Community & security
 
-Requires Node.js 20+ and the Microsoft Edge WebView2 runtime (preinstalled on Windows 11):
+- **Found a bug or tested on a quirky laptop setup?** [Open an issue](https://github.com/Zizarinr/Lemmigrate-vault/issues/new/choose) with your Windows build and the output from **`>_` Live Command Log**. English and Bahasa Indonesia are both welcome.
+- **Want to add a new migration module** (e.g. VS Code extensions, Windows Terminal `settings.json`, Git/SSH config)? Read [CONTRIBUTING.md](CONTRIBUTING.md) for the plug-and-play module guide.
+- **Security disclosures:** Please follow [SECURITY.md](SECURITY.md) rather than posting public exploits involving path traversal, PIN pairing, or credential exposure.
+
+---
+
+## For developers
+
+### Layout
+
+```text
+crates/
+  core/             lemmigrate-core: typed Error, KnownFolders, SHA-256 scanner, zstd packager,
+                    winget, wifi, wallpaper, UAC elevation, progress tokens, and network
+                    (mDNS discovery + 6-digit SPAKE2 PAKE + ChaCha20-Poly1305 TCP streaming)
+  cli/              lemmigrate.exe: clap v4 command-line interface & terminal progress reports
+  gui/              lemmigrate-gui.exe: Tauri v2 backend, live command logger + Svelte 5 UI (ui/)
+packaging/
+  SIGNING.md        Authenticode / SignPath Foundation code-signing setup
+  winget/           microsoft/winget-pkgs v1.6.0 manifests & SHA-256 updater script
+sandbox/            automated Windows Sandbox (.wsb) & VM clean-machine restore test harness
+logos/              brand vector/raster icons and user-guide screenshots (logos/captures/)
+```
+
+All migration logic lives in `crates/core` (zero `anyhow` in the library crate, external OS tools routed strictly through the testable `CommandRunner` trait with `CREATE_NO_WINDOW`). Workspace lints forbid `unsafe_code`, `unwrap_used`, `expect_used`, and undocumented public items.
+
+### Build
+
+Needs Windows 10/11 x64, **Rust stable (1.85+)** with the MSVC toolchain, and **Node.js 20+** (for the Svelte 5 + Tailwind CSS v4 frontend).
 
 ```powershell
+# 1. Build the standalone CLI (target\release\lemmigrate.exe):
+cargo build -p lemmigrate-cli --release
+
+# 2. Run or build the Desktop GUI Wizard (crates\gui):
 cd crates\gui\ui
 npm install
-
-# Development window with hot reload:
-npm run tauri:dev
-
-# Or preview UI in a standard browser with simulated data:
-npm run dev
-
-# Production installer (.msi / NSIS .exe) & release binary:
-npm run tauri:build
+npm run check          # svelte-check TypeScript + Svelte 5 diagnostics
+npm run tauri:dev      # live development window
+npm run tauri:build    # production .msi and NSIS -setup.exe installers
 ```
 
-> If `cargo` is not on your `PATH`, prefix it:
-> `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`
+### Command line
 
-### Publishing a GitHub Pre-Release / Release
-
-Pushing any `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) on `windows-latest`, which runs the full workspace test suite, builds the Tauri `.msi` and NSIS `-setup.exe` installers plus the portable `lemmigrate.exe` CLI archive, generates `SHA256SUMS.txt`, and publishes a GitHub Release (automatically marked **Pre-release** for `v0.x.y` and `-alpha`/`-beta`/`-rc` tags):
+Every GUI capability is also available headlessly via `lemmigrate.exe` for scripts, IT technicians, and Windows Sandbox automation:
 
 ```powershell
-git tag v0.3.0-beta.1
-git push origin v0.3.0-beta.1
+lemmigrate estimate [--dirs <DIRS>]
+lemmigrate capture  --out D:\Backup.lmg [--dirs Documents,Desktop] [--no-apps] [--no-wifi] [--no-wallpaper]
+lemmigrate inspect  --in  D:\Backup.lmg
+lemmigrate restore  --in  D:\Backup.lmg --dry-run
+lemmigrate restore  --in  D:\Backup.lmg --elevate [--to <DIR>] [--overwrite]
+
+# USB-free encrypted LAN transfer from terminal:
+lemmigrate send     [--in D:\Backup.lmg] [--pin 482910] [--port 53120] [--no-mdns]
+lemmigrate receive  --pin 482-910 [--from 192.168.1.24:53120] --restore --elevate
 ```
 
-To generate validated **`microsoft/winget-pkgs`** manifests (`winget install Zizarinr.Lemmigrate`) from a published release's `SHA256SUMS.txt`, see [`packaging/winget/README.md`](packaging/winget/README.md) and [`packaging/SIGNING.md`](packaging/SIGNING.md).
-
-## Test & Quality Gates
+### Quality gates & Windows Sandbox
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+$env:RUSTDOCFLAGS = "-D warnings"; cargo doc --workspace --no-deps
 cargo test --workspace --locked
-```
 
-Two smoke tests are `#[ignore]`d because they touch the real machine. Run them
-deliberately:
-
-```powershell
-# Checks our parser still matches the real winget export schema.
-cargo test -p lemmigrate-core -- --ignored winget
-
-# WARNING: writes your Wi-Fi passwords in plaintext to a temp directory.
-cargo test -p lemmigrate-core -- --ignored wifi
-```
-
-To run the clean-machine restore verification in **Windows Sandbox**:
-
-```powershell
+# Run clean-machine restore verification inside an isolated Windows Sandbox VM:
 powershell -ExecutionPolicy Bypass -File .\sandbox\run-sandbox-test.ps1 -Launch
 ```
 
-See [sandbox/README.md](sandbox/README.md) for VM instructions if Windows
-Sandbox is not enabled on your edition of Windows.
-
----
-
-## Usage
-
-### 0. Size your machine first — `estimate`
-
-```powershell
-lemmigrate estimate
-```
-
-Scans filesystem metadata without hashing file contents and reports available
-categories (`winget`, saved Wi-Fi networks without exporting keys, desktop
-wallpaper) plus per-folder sizes across the 6 standard user folders — powering
-both CLI pre-flight checks and the Migration Assistant checklist UI.
-
-### 1. On the old laptop — capture
-
-```powershell
-lemmigrate capture --out D:\backup.lmg
-```
-
-When `--dirs` is omitted, Lemmigrate automatically captures every existing
-standard user folder under `%USERPROFILE%` (`Documents`, `Desktop`, `Pictures`,
-`Music`, `Videos`, `Downloads`), matching the user-account scope of macOS
-Migration Assistant. Pass `--dirs Documents,Desktop` (or absolute paths) to
-choose specific folders.
-
-```
-Captured from Windows 11 (build 26200)
-  apps    50 packages
-  wi-fi   3 profiles
-  paper   settings/wallpaper.png
-  files   1842 files, 4.1 GiB
-
-Wrote D:\backup.lmg (2.7 GiB from 4.1 GiB)
-Compressed to 66% of the original size.
-```
-
-Files locked by a running program are reported and skipped, never fatal:
-
-```
-3 file(s) could not be read:
-  C:\Users\you\Documents\Outlook Files\archive.ost — The process cannot access the file...
-```
-
-### 2. Instant preview — inspect without extracting
-
-```powershell
-lemmigrate inspect --in D:\backup.lmg
-```
-
-Reads only the leading metadata headers (`manifest.json` and `apps/winget.json`)
-without decompressing user files:
-
-```
-Archive D:\backup.lmg (2.7 GiB)
-  source OS  Windows 11 (build 26200)
-  created    2026-12-08T05:38:47Z
-  schema     0.1.0
-
-Categories
-  apps       50 package(s)
-    Git.Git
-    Mozilla.Firefox
-    ... and 48 more
-  wi-fi      3 profile(s)
-  wallpaper  settings/wallpaper.png
-
-User folders (1842 file(s) total)
-  Desktop      14 file(s)
-  Documents    920 file(s)
-  Downloads    68 file(s)
-  Pictures     840 file(s)
-```
-
-### 3. On the new laptop — look before you leap (`--dry-run`)
-
-```powershell
-lemmigrate restore --in D:\backup.lmg --dry-run
-```
-
-A dry run extracts the archive to a temp directory and re-hashes every file
-against `manifest.json`, confirming the archive survived the trip without
-changing anything on the target machine.
-
-### 4. Restore for real (with single-prompt UAC elevation)
-
-```powershell
-lemmigrate restore --in D:\backup.lmg --elevate
-```
-
-Passing `--elevate` requests Administrator authorization **once up front** via
-Windows UAC (just like macOS Migration Assistant), preventing per-installer UAC
-popups during `winget import`. If you run without `--elevate` in a standard
-terminal, Lemmigrate prints an advisory note, lets `winget` prompt as needed,
-and automatically falls back from `user=all` to `user=current` when importing
-Wi-Fi profiles.
-
-### 5. Direct PC-to-PC Transfer over Wi-Fi / LAN (No USB Drive)
-
-When both laptops are connected to the same Wi-Fi, mobile hotspot, or Ethernet
-switch, stream directly without creating an external backup file first:
-
-```powershell
-# On the old laptop (captures on the fly, announces via mDNS, and prints a 6-digit PIN):
-lemmigrate send
-
-# On the new laptop (auto-discovers the sender via mDNS, pairs via SPAKE2, and restores):
-lemmigrate receive --pin 482-910 --restore --elevate
-```
-
-If campus or office Wi-Fi blocks mDNS multicast (AP isolation), pass the direct
-IP address shown on the sender screen (`--from 192.168.1.24:53120`). Interrupted
-transfers resume automatically from `.part` byte offsets.
-
-### CLI Summary
-
-```
-estimate [--dirs <DIRS>]
-capture  --out <PATH> [--dirs <DIRS>] [--no-apps] [--no-wifi] [--no-wallpaper]
-inspect  --in <PATH>
-restore  --in <PATH> [--dry-run] [--to <DIR>] [--overwrite] [--elevate]
-                      [--no-apps] [--no-wifi] [--no-wallpaper]
-send     [--in <PATH>] [--pin <PIN>] [--port <PORT>] [--no-mdns]
-         [--dirs <DIRS>] [--no-apps] [--no-wifi] [--no-wallpaper]
-receive  --pin <PIN> [--from <IP:PORT>] [--out <PATH>] [--restore] [--dry-run]
-         [--to <DIR>] [--overwrite] [--elevate] [--no-apps] [--no-wifi] [--no-wallpaper]
-```
-
-`lemmigrate <command> --help` prints the full option details.
-
----
-
-## Safety
-
-- **Existing files are never overwritten by default.** Restore skips files that
-  already exist on the new machine unless `--overwrite` is explicitly passed.
-- **A corrupted archive is refused outright.** Every extracted file is re-hashed
-  against `manifest.json` before anything is written to the destination.
-- **Archive paths cannot escape the destination.** Every entry is validated; an
-  archive attempting `..` or an absolute/drive-prefixed path is rejected whole.
-- **Your Wi-Fi passwords are in the archive in plaintext.** That is how
-  `netsh wlan export key=clear` works, and it is required to restore networks
-  without retyping keys. Treat a `.lmg` like a password file, or pass
-  `--no-wifi` to omit wireless profiles.
-
----
-
-## Archive format
-
-A `.lmg` is a standard zstd-compressed tarball (`.tar.zst`). Windows' bundled
-`tar` opens it directly:
-
-```powershell
-tar -tf backup.lmg          # list
-tar -xf backup.lmg -C .\out # extract
-```
-
-```
-backup.lmg
-├── manifest.json            metadata + SHA-256 of every entry (always first)
-├── apps/
-│   └── winget.json          output of `winget export`
-├── files/                   captured user folders
-│   ├── Documents/...
-│   ├── Desktop/...
-│   └── Pictures/...
-└── settings/
-    ├── wallpaper.png        current desktop wallpaper
-    └── wifi/*.xml           output of `netsh wlan export profile`
-```
-
----
-
-## Project layout
-
-```
-crates/core/       engine: typed Error, manifest, hashing, winget, wifi, wallpaper,
-                   elevation, estimate, progress, modules, network (mDNS + SPAKE2),
-                   packaging, capture and restore
-crates/cli/        the `lemmigrate` CLI library + binary: argument parsing and reports
-crates/gui/        the `lemmigrate-gui` desktop wizard (Tauri v2 + Svelte 5 + Tailwind v4)
-packaging/winget/  microsoft/winget-pkgs v1.6.0 manifests & SHA-256 generator script
-sandbox/           automated Windows Sandbox (.wsb) & VM clean-restore test harness
-```
-
-All migration logic lives in `crates/core`, which exposes a structured `Error`
-enum (no `anyhow` in the library crate) and routes every external command
-through `CommandRunner`. Strict workspace lints (`missing_docs`,
-`unsafe_code = "forbid"`, `clippy::pedantic`, `clippy::perf`, and denying
-`unwrap`/`expect` in production code) guard the crate boundary across CLI and GUI.
-
-## Roadmap
-
-- **v0.1** — Core engine, CLI (`estimate`, `capture`, `inspect`, `restore`), Sandbox harness *(done)*
-- **v0.2** — Accessible desktop GUI wizard (Tauri v2 + Svelte 5 + Tailwind CSS, Swiss Operational UI, ID/EN) *(done)*
-- **v0.3** — Direct laptop-to-laptop transfer over LAN (mDNS + 6-digit SPAKE2 PIN + ChaCha20-Poly1305 + auto-resume) *(done)*
-- **v1.0** — Open-source release engineering: CI/CD, `winget-pkgs` distribution kit, SignPath signing config & community governance *(ready — pending multi-PC field sign-off & SignPath enrollment)*
-
-See [ROADMAP.md](ROADMAP.md), [SPEC.md](SPEC.md), [TASK.md](TASK.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
-
-## Contributing & Security
-
-Contributions — especially new plug-and-play migration modules (`MOD.XX`) — are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) for the step-by-step modular architecture guide, and see [SECURITY.md](SECURITY.md) for responsible vulnerability disclosure.
+Pushing any `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to test the workspace, build `.msi`, `-setup.exe`, and `lemmigrate.exe` release artifacts, compute `SHA256SUMS.txt`, and publish the GitHub Release.
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your option.
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
+
+---
+
+<p align="center">
+  <img src="logos/logo.svg" alt="" width="42"><br>
+  <sub>Made with Rust &amp; Tauri v2 · <a href="https://github.com/Zizarinr/Lemmigrate-vault/issues/new/choose">Report a bug</a> · <a href="CONTRIBUTING.md">Contribute a module</a> · Star the repo if Lemmigrate saved your PC move</sub>
+</p>

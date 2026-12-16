@@ -10,3 +10,7 @@
 node_modules/
 /crates/gui/ui/dist/
 /packaging/winget/dist/
+
+# Raw uncompressed screenshot backups
+/logos/captures/uncompressed/
+/logos/captures/*.zip

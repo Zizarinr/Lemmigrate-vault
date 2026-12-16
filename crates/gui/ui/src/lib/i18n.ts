@@ -28,6 +28,7 @@ export interface Copy {
     terminalHeader: string;
     terminalClear: string;
     terminalEmpty: string;
+    terminalResize: string;
   };
   confirm: {
     overwritePrompt: string;
@@ -242,6 +243,7 @@ export const DICTIONARY: Record<Locale, Copy> = {
       terminalHeader: "Log Perintah Langsung",
       terminalClear: "Bersihkan",
       terminalEmpty: "Belum ada aktivitas perintah.",
+      terminalResize: "Tarik garis atas untuk mengubah tinggi terminal",
     },
     confirm: {
       overwritePrompt: "File dengan nama yang sama di PC ini akan ditimpa. Lanjutkan pemulihan?",
@@ -472,6 +474,7 @@ export const DICTIONARY: Record<Locale, Copy> = {
       terminalHeader: "Live Command Log",
       terminalClear: "Clear",
       terminalEmpty: "No commands recorded yet.",
+      terminalResize: "Drag top edge to resize terminal height",
     },
     confirm: {
       overwritePrompt: "Existing files with matching names on this PC will be replaced. Continue?",

@@ -1,16 +1,22 @@
 <script lang="ts">
   import type { Copy } from "../lib/i18n";
+  import { MAX_TERMINAL_HEIGHT, MIN_TERMINAL_HEIGHT } from "../lib/terminal.svelte";
   import type { TerminalLogEntry, TerminalLogKind } from "../lib/types";
 
   interface Props {
     copy: Copy;
     entries: TerminalLogEntry[];
+    height: number;
+    onResize: (nextHeight: number, persist: boolean) => void;
     onClear: () => void;
     onHide: () => void;
   }
 
-  let { copy, entries, onClear, onHide }: Props = $props();
+  let { copy, entries, height, onResize, onClear, onHide }: Props = $props();
   let scrollEl: HTMLDivElement | undefined = $state();
+  let dragging = $state(false);
+  let dragStartY = 0;
+  let dragStartHeight = 0;
 
   $effect(() => {
     // Auto-scroll whenever a new command line arrives.
@@ -19,6 +25,49 @@
       scrollEl.scrollTop = scrollEl.scrollHeight;
     }
   });
+
+  function startDrag(event: PointerEvent) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement;
+    target.setPointerCapture(event.pointerId);
+    dragging = true;
+    dragStartY = event.clientY;
+    dragStartHeight = height;
+  }
+
+  function moveDrag(event: PointerEvent) {
+    if (!dragging) return;
+    const deltaY = dragStartY - event.clientY;
+    onResize(dragStartHeight + deltaY, false);
+  }
+
+  function endDrag(event: PointerEvent) {
+    if (!dragging) return;
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId);
+    }
+    dragging = false;
+    onResize(height, true);
+  }
+
+  function handleHandleKeydown(event: KeyboardEvent) {
+    const step = event.shiftKey ? 48 : 24;
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      onResize(height + step, true);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      onResize(height - step, true);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      onResize(MIN_TERMINAL_HEIGHT, true);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      onResize(MAX_TERMINAL_HEIGHT, true);
+    }
+  }
 
   function formatTime(ms: number): string {
     try {
@@ -44,8 +93,39 @@
 
 <aside
   aria-label={copy.a11y.terminalHeader}
-  class="sticky bottom-0 z-30 border-t-2 border-[#4FA860] bg-[#0B131B] text-[#E6EDF3] shadow-lg"
+  class="sticky bottom-0 z-30 bg-[#0B131B] text-[#E6EDF3] shadow-lg {dragging
+    ? 'select-none'
+    : ''}"
 >
+  <!-- Interactive Top Drag Handle (Mouse, Touch & Keyboard ArrowUp/ArrowDown) -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div
+    role="separator"
+    tabindex="0"
+    aria-orientation="horizontal"
+    aria-label={copy.a11y.terminalResize}
+    aria-valuemin={MIN_TERMINAL_HEIGHT}
+    aria-valuemax={MAX_TERMINAL_HEIGHT}
+    aria-valuenow={height}
+    title={copy.a11y.terminalResize}
+    onpointerdown={startDrag}
+    onpointermove={moveDrag}
+    onpointerup={endDrag}
+    onpointercancel={endDrag}
+    onkeydown={handleHandleKeydown}
+    class="group flex h-2.5 w-full cursor-ns-resize touch-none items-center justify-center border-t-2 transition-colors {dragging
+      ? 'border-[#8CD488] bg-[#162836]'
+      : 'border-[#4FA860] bg-[#0F1B26] hover:border-[#8CD488] hover:bg-[#162836]'}"
+  >
+    <span
+      aria-hidden="true"
+      class="h-1 w-10 rounded-full transition-colors {dragging
+        ? 'bg-[#8CD488]'
+        : 'bg-[#4FA860]/70 group-hover:bg-[#8CD488]'}"
+    ></span>
+  </div>
+
   <div
     class="mx-auto flex max-w-4xl items-center justify-between gap-2 border-b border-[#1E3142] px-4 py-1.5 sm:px-6"
   >
@@ -87,7 +167,8 @@
     bind:this={scrollEl}
     role="log"
     aria-live="off"
-    class="font-telemetry mx-auto max-h-40 max-w-4xl overflow-y-auto px-4 py-2.5 text-xs leading-relaxed sm:px-6"
+    style="height: {height}px"
+    class="font-telemetry mx-auto max-w-4xl overflow-y-auto px-4 py-2.5 text-xs leading-relaxed sm:px-6"
   >
     {#if entries.length === 0}
       <p class="text-[#8FA6B8]">{copy.a11y.terminalEmpty}</p>
