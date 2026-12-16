@@ -5,8 +5,8 @@
 <p align="center"><b>Your Windows PC, moved cleanly to the next one.</b><br>An open-source Migration Assistant for Windows built in Rust: apps, Wi-Fi, wallpaper and personal folders — native, tiny (&lt; 13 MB) and verified.</p>
 
 <p align="center">
-  <a href="https://github.com/Zizarinr/Lemmigrate-vault/releases"><img src="https://img.shields.io/github/v/release/Zizarinr/Lemmigrate-vault?include_prereleases&style=for-the-badge&logo=github&label=release&color=4FA860" alt="Latest release"></a>
-  <a href="https://github.com/Zizarinr/Lemmigrate-vault/releases"><img src="https://img.shields.io/github/downloads/Zizarinr/Lemmigrate-vault/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
+  <a href="https://github.com/Zizarinr/Lemmigrate-vault/releases/tag/v0.3.0"><img src="https://img.shields.io/github/v/release/Zizarinr/Lemmigrate-vault?include_prereleases&style=for-the-badge&logo=github&label=release&color=4FA860" alt="Latest release"></a>
+  <a href="https://github.com/Zizarinr/Lemmigrate-vault/releases/download/v0.3.0/Lemmigrate_0.3.0_x64-setup.exe"><img src="https://img.shields.io/github/downloads/Zizarinr/Lemmigrate-vault/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
   <a href="https://github.com/Zizarinr/Lemmigrate-vault/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Zizarinr/Lemmigrate-vault/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Build"></a>
 </p>
 <p align="center">
